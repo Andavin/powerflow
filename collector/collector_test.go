@@ -3,6 +3,7 @@ package main
 import (
 	"log/slog"
 	"testing"
+	"time"
 )
 
 func TestParseTopic(t *testing.T) {
@@ -255,5 +256,42 @@ func TestHandleChildDeviceTopicIgnored(t *testing.T) {
 
 	if called {
 		t.Error("onUpdate should not have been called for ignored topics")
+	}
+}
+
+// fakeMessage satisfies paho's mqtt.Message so the handler can be driven
+// without a broker.
+type fakeMessage struct {
+	topic   string
+	payload []byte
+}
+
+func (m fakeMessage) Duplicate() bool   { return false }
+func (m fakeMessage) Qos() byte         { return 0 }
+func (m fakeMessage) Retained() bool    { return false }
+func (m fakeMessage) Topic() string     { return m.topic }
+func (m fakeMessage) MessageID() uint16 { return 0 }
+func (m fakeMessage) Payload() []byte   { return m.payload }
+func (m fakeMessage) Ack()              {}
+
+// Characterization: a panel $description followed by one of its properties
+// lands the value in state and notifies the writer that the node is ready.
+func TestCollectorOnMessage_RoutesPanelPropertyIntoStateAndNotifies(t *testing.T) {
+	state := NewState("dev-1", testLogger(), time.Hour)
+	var updates []UpdateResult
+	c := NewCollector(state, SpanConfig{TopicPrefix: "ebus/5", DeviceID: "dev-1"}, testLogger(),
+		func(u UpdateResult) { updates = append(updates, u) })
+	desc := mustMarshal(t, DeviceDescription{Nodes: map[string]NodeSchema{
+		"core": {Properties: map[string]PropertySchema{"voltage": {Datatype: "float"}}},
+	}})
+
+	c.OnMessage(nil, fakeMessage{"ebus/5/dev-1/$description", desc})
+	c.OnMessage(nil, fakeMessage{"ebus/5/dev-1/core/voltage", []byte("120.5")})
+
+	if v := state.NodeValues("core")["voltage"]; v != 120.5 {
+		t.Errorf("core voltage = %v, want 120.5", v)
+	}
+	if n := len(updates); n == 0 || updates[n-1].NodeID != "core" || !updates[n-1].Ready {
+		t.Errorf("updates = %+v, want a ready update for core", updates)
 	}
 }
