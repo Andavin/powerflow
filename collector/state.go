@@ -137,6 +137,14 @@ func NewState(deviceID string, logger *slog.Logger, readinessGrace time.Duration
 	}
 }
 
+// SetClock replaces the arrival-time source used to stamp updates. Live
+// collection uses the wall clock; replay supplies each logged message's time.
+func (s *State) SetClock(now func() time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nowFn = now
+}
+
 // childTypePrefix is the vendor namespace every Homie device type carries,
 // e.g. "energy.ebus.device.circuit". Only the final segment is retained.
 const childTypePrefix = "energy.ebus.device."
