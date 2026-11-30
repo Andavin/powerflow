@@ -312,3 +312,31 @@ func TestCollectorHandle_RoutesLikeOnMessageWithoutMQTTTypes(t *testing.T) {
 		t.Errorf("core voltage = %v, want 120.5", v)
 	}
 }
+
+// Snapshots for nodes that a $description makes ready are stamped with the
+// collector's clock, so a replay can make that the logged message's time.
+func TestCollectorHandle_StampsDescriptionReadySnapshotsWithItsClock(t *testing.T) {
+	state := NewState("dev-1", testLogger(), time.Hour)
+	var updates []UpdateResult
+	c := NewCollector(state, SpanConfig{TopicPrefix: "ebus/5", DeviceID: "dev-1"}, testLogger(),
+		func(u UpdateResult) { updates = append(updates, u) })
+	logged := time.Date(2026, 11, 29, 13, 24, 47, 0, time.UTC)
+	c.SetClock(func() time.Time { return logged })
+	desc := mustMarshal(t, DeviceDescription{Nodes: map[string]NodeSchema{
+		"core": {Properties: map[string]PropertySchema{"voltage": {Datatype: "float"}}},
+	}})
+
+	// The property arrives first (buffered), then the description that makes core ready.
+	c.Handle("ebus/5/dev-1/core/voltage", []byte("120.5"))
+	c.Handle("ebus/5/dev-1/$description", desc)
+
+	for _, u := range updates {
+		if u.NodeID == "core" && u.BecameReady {
+			if !u.Timestamp.Equal(logged) {
+				t.Errorf("ready snapshot stamped %v, want the collector clock %v", u.Timestamp, logged)
+			}
+			return
+		}
+	}
+	t.Fatalf("no BecameReady update for core in %+v", updates)
+}

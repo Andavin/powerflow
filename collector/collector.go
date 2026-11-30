@@ -21,6 +21,7 @@ type Collector struct {
 	deviceID    string // panel serial, to skip panel topics in child handler
 	logger      *slog.Logger
 	onUpdate    func(UpdateResult) // called after each state update when ready
+	now         func() time.Time   // arrival-time source; replay sets the logged time
 }
 
 func NewCollector(state *State, cfg SpanConfig, logger *slog.Logger, onUpdate func(UpdateResult)) *Collector {
@@ -31,7 +32,14 @@ func NewCollector(state *State, cfg SpanConfig, logger *slog.Logger, onUpdate fu
 		deviceID:    cfg.DeviceID,
 		logger:      logger.With("component", "collector"),
 		onUpdate:    onUpdate,
+		now:         time.Now,
 	}
+}
+
+// SetClock replaces the collector's arrival-time source. Live collection uses
+// the wall clock; replay supplies each logged message's original time.
+func (c *Collector) SetClock(now func() time.Time) {
+	c.now = now
 }
 
 // topicResult describes the parsed outcome of an MQTT topic.
@@ -228,7 +236,7 @@ func (c *Collector) Handle(topic string, payload []byte) {
 			return
 		}
 		if c.onUpdate != nil {
-			now := time.Now()
+			now := c.now()
 			for _, nodeID := range readyNodes {
 				c.onUpdate(UpdateResult{
 					NodeID:      nodeID,
