@@ -129,7 +129,8 @@ type replayOptions struct {
 
 // replaySummary reports what a replay did (or, in a dry run, would do).
 type replaySummary struct {
-	Rows map[string]int // rows per base table
+	Rows   map[string]int // rows per table, from the final pass
+	Passes int            // >1 when QuestDB rejected columns and the window was re-sent
 }
 
 // sendBytes is how much buffered line protocol triggers a send (or, in a dry
@@ -140,6 +141,11 @@ const sendBytes = 1 << 20
 // pipeline. It is a separate process from any running collector and shares
 // nothing with it: no MQTT connection, no health server, no watchdog, and no
 // retry spool.
+//
+// A column QuestDB rejects is quarantined (as in the live writer), but the
+// request's rows for that table are lost; so after a pass that quarantined
+// anything, the whole window is replayed again without those columns. DEDUP
+// makes re-sending rows that already committed harmless.
 func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.Logger) (replaySummary, error) {
 	qcfg := cfg.QuestDB
 	qcfg.SpoolDir = "" // never touch a live collector's retry spool
@@ -148,9 +154,26 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 		return replaySummary{}, err
 	}
 
-	sum := replaySummary{Rows: map[string]int{}}
+	var sum replaySummary
+	for {
+		sum.Passes++
+		sum.Rows = map[string]int{}
+		before := qw.quarantineSize()
+		if err := replayPass(cfg, opts, stdin, qw, sum.Rows, logger); err != nil {
+			return sum, err
+		}
+		if !opts.Write || qw.quarantineSize() == before {
+			return sum, nil
+		}
+		logger.Warn("QuestDB rejected columns; replaying the window again without them", "pass", sum.Passes)
+	}
+}
+
+// replayPass reads the sources once, replaying the window with a fresh
+// collector state, and sends (or in a dry run, counts) what it produces.
+func replayPass(cfg *Config, opts replayOptions, stdin io.Reader, qw *QuestDBWriter, rows map[string]int, logger *slog.Logger) error {
 	drain := func() error {
-		countRows(qw.buf.Bytes(), sum.Rows)
+		countRows(qw.buf.Bytes(), rows)
 		if !opts.Write {
 			qw.discardBuffer()
 			return nil
@@ -160,7 +183,7 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 
 	r := newReplayer(cfg.Span, qw, opts.From, opts.To, cfg.QuestDB.parsed, logger)
 	reader := logReader{Stdin: stdin}
-	err = reader.each(opts.Sources, func(rec logRecord) error {
+	err := reader.each(opts.Sources, func(rec logRecord) error {
 		if err := r.handle(rec); err != nil {
 			return err
 		}
@@ -170,10 +193,10 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 		return nil
 	})
 	if err != nil {
-		return sum, err
+		return err
 	}
 	r.finish()
-	return sum, drain()
+	return drain()
 }
 
 // countRows tallies line-protocol rows per table (the name before the first

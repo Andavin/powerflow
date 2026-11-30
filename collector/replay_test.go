@@ -3,12 +3,16 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -264,5 +268,51 @@ func TestReplayLogs_UnreachableQuestDBFailsWithoutTouchingTheSpool(t *testing.T)
 	}
 	if _, err := os.Stat(spoolDir); !os.IsNotExist(err) {
 		t.Errorf("replay touched the collector's spool dir %s (stat err: %v)", spoolDir, err)
+	}
+}
+
+// When QuestDB rejects a column, the live writer quarantines it but loses that
+// request's rows for the table. A replay can't accept the loss, so it runs
+// again with the learned quarantine; DEDUP makes re-sending the rows that did
+// commit harmless.
+func TestReplayLogs_RePassesWithLearnedQuarantineWhenQuestDBRejectsAColumn(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(b))
+		mu.Unlock()
+		if strings.Contains(string(b), "postal_code") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(castErrorBody)) // panel_core.postal_code: STRING into DOUBLE
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	desc := mustMarshal(t, DeviceDescription{Nodes: map[string]NodeSchema{
+		"core": {Properties: map[string]PropertySchema{"voltage": {Datatype: "float"}, "postal-code": {Datatype: "string"}}},
+	}})
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path,
+		logRecord{TS: at("13:00:00"), Topic: "ebus/5/dev-1/$description", Payload: desc},
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/postal-code", Payload: []byte("59937")},
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+	)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}, Write: true}
+
+	sum, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger())
+	if err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("want the rejected send plus one re-pass, got %d requests", len(bodies))
+	}
+	if last := bodies[1]; !strings.HasPrefix(last, "panel_core,") || strings.Contains(last, "postal_code") {
+		t.Errorf("re-pass should send the panel_core row without postal_code:\n%s", last)
+	}
+	if sum.Passes != 2 {
+		t.Errorf("Passes = %d, want 2", sum.Passes)
 	}
 }

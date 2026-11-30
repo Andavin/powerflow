@@ -229,6 +229,15 @@ func (q *QuestDBWriter) SetTableSuffix(suffix string) {
 	q.tableSuffix = suffix
 }
 
+// quarantineSize is the number of columns quarantined so far, across tables.
+func (q *QuestDBWriter) quarantineSize() int {
+	n := 0
+	for _, cols := range q.quarantine {
+		n += len(cols)
+	}
+	return n
+}
+
 // discardBuffer drops everything buffered without sending it (dry runs).
 func (q *QuestDBWriter) discardBuffer() {
 	q.buf.Reset()
