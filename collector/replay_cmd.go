@@ -4,6 +4,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
+	"sort"
+	"time"
 )
 
 // runReplayCommand implements `span-collector replay`. Exit codes: 0 ok,
@@ -11,14 +14,74 @@ import (
 func runReplayCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("replay", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	cfgPath := fs.String("config", "/config/config.yml", "collector config: QuestDB address and span.device_id (a missing file means defaults plus SPAN_* env)")
 	from := fs.String("from", "", "start of the window, inclusive (RFC 3339, e.g. 2026-11-29T13:24:46Z)")
 	to := fs.String("to", "", "end of the window, exclusive (RFC 3339)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *from == "" || *to == "" {
-		fmt.Fprintln(stderr, "replay: --from and --to are required; a replay never guesses its window")
+	usage := func(format string, a ...interface{}) int {
+		fmt.Fprintf(stderr, "replay: "+format+"\n", a...)
 		return 2
 	}
+	if *from == "" || *to == "" {
+		return usage("--from and --to are required; a replay never guesses its window")
+	}
+	fromT, err := time.Parse(time.RFC3339Nano, *from)
+	if err != nil {
+		return usage("--from: %v", err)
+	}
+	toT, err := time.Parse(time.RFC3339Nano, *to)
+	if err != nil {
+		return usage("--to: %v", err)
+	}
+	if !toT.After(fromT) {
+		return usage("--to must be after --from")
+	}
+	if fs.NArg() == 0 {
+		return usage("give at least one log directory, file, or - for stdin")
+	}
+	cfg, err := LoadConfig(*cfgPath)
+	if err != nil {
+		return usage("%v", err)
+	}
+
+	opts := replayOptions{From: fromT.UTC(), To: toT.UTC(), Sources: fs.Args()}
+	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	sum, err := replayLogs(cfg, opts, stdin, logger)
+	printReplaySummary(stdout, opts, sum)
+	if err != nil {
+		fmt.Fprintf(stderr, "replay: %v\n", err)
+		return 1
+	}
 	return 0
+}
+
+// printReplaySummary reports what the replay covered and wrote (or would).
+func printReplaySummary(w io.Writer, opts replayOptions, sum replaySummary) {
+	if opts.Write {
+		fmt.Fprintln(w, "written to QuestDB")
+	} else {
+		fmt.Fprintln(w, "dry run: nothing was written (add --write to insert)")
+	}
+	fmt.Fprintf(w, "window    %s to %s\n", opts.From.Format(time.RFC3339Nano), opts.To.Format(time.RFC3339Nano))
+	fmt.Fprintf(w, "read      %d messages (%d malformed lines skipped)\n", sum.Messages, sum.Malformed)
+	if sum.InWindow == 0 {
+		fmt.Fprintln(w, "replayed  0 messages: nothing in the logs falls inside the window")
+	} else {
+		fmt.Fprintf(w, "replayed  %d messages, %s to %s (largest gap %s at %s)\n", sum.InWindow,
+			sum.First.Format(time.RFC3339Nano), sum.Last.Format(time.RFC3339Nano),
+			sum.LargestGap, sum.LargestGapAt.Format(time.RFC3339Nano))
+	}
+	tables := make([]string, 0, len(sum.Rows))
+	for t := range sum.Rows {
+		tables = append(tables, t)
+	}
+	sort.Strings(tables)
+	for _, t := range tables {
+		fmt.Fprintf(w, "rows      %-28s %d rows\n", t, sum.Rows[t])
+	}
+	if sum.Passes > 1 {
+		fmt.Fprintf(w, "passes    %d (QuestDB rejected columns; the window was re-sent without them)\n", sum.Passes)
+	}
 }
