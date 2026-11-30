@@ -24,12 +24,15 @@ type replayer struct {
 	clock   time.Time      // the logged time of the message being replayed
 	pending []pendingWrite // node snapshots queued for the next flush cycle
 
+	nextFlush time.Time // next flush-cycle boundary, on a grid from --from
+
 	primed  map[string][]byte // latest pre-window $description per topic
 	started bool              // first in-window message seen (primes applied)
 }
 
 func newReplayer(span SpanConfig, qdb *QuestDBWriter, from, to time.Time, flushEvery time.Duration, logger *slog.Logger) *replayer {
-	r := &replayer{from: from, to: to, flushEvery: flushEvery, logger: logger, qdb: qdb}
+	r := &replayer{from: from, to: to, flushEvery: flushEvery, logger: logger, qdb: qdb,
+		nextFlush: from.Add(flushEvery)}
 	r.state = NewState(span.DeviceID, logger, span.parsedReadinessGrace)
 	r.state.SetClock(r.now)
 	r.energy = NewEnergyTracker(logger)
@@ -69,6 +72,14 @@ func (r *replayer) handle(rec logRecord) error {
 		r.started = true
 		r.applyPrimed()
 	}
+	// Run the flush cycle the live collector's ticker would have run before this
+	// message arrived. Boundaries with nothing queued were no-ops live, so one
+	// cycle covers any number of empty boundaries.
+	if !rec.TS.Before(r.nextFlush) {
+		r.cycle()
+		skipped := rec.TS.Sub(r.nextFlush)/r.flushEvery + 1
+		r.nextFlush = r.nextFlush.Add(skipped * r.flushEvery)
+	}
 	r.clock = rec.TS
 	r.collector.Handle(rec.Topic, rec.Payload)
 	return nil
@@ -89,11 +100,17 @@ func (r *replayer) applyPrimed() {
 	}
 }
 
-// finish runs the last flush cycle for anything still queued.
-func (r *replayer) finish() {
+// cycle does one flush cycle's work, as the live collector's ticker does:
+// queued node snapshots, then energy deltas from current state.
+func (r *replayer) cycle() {
 	if len(r.pending) == 0 {
 		return
 	}
 	bufferBatch(r.pending, r.qdb, r.energy, r.state, false, allPinnedColumns(), r.logger)
-	r.pending = nil
+	r.pending = r.pending[:0]
+}
+
+// finish runs the last flush cycle for anything still queued.
+func (r *replayer) finish() {
+	r.cycle()
 }

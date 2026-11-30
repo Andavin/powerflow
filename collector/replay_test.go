@@ -97,3 +97,37 @@ func TestReplayer_PrimesTheLatestDescriptionFromBeforeTheWindow(t *testing.T) {
 		t.Errorf("want one panel_core row at 13:10:00; got:\n%s", out)
 	}
 }
+
+// Energy deltas come from flush cycles that run every write interval. The
+// replay runs that cadence in logged time, so two counter readings 5 s apart
+// yield one power_usage row with a 5000 ms period at the second reading,
+// exactly as the live collector would have written it.
+func TestReplayer_RunsFlushCyclesInLoggedTimeForEnergyDeltas(t *testing.T) {
+	qw := testWriter(t, "http://127.0.0.1:1", nil)
+	r := newReplayer(testSpan, qw, replayFrom, replayTo, 5*time.Second, testLogger())
+	lugDesc := mustMarshal(t, DeviceDescription{Nodes: map[string]NodeSchema{
+		"lugs-upstream": {Properties: map[string]PropertySchema{
+			"imported-energy": {Datatype: "float"}, "exported-energy": {Datatype: "float"},
+		}},
+	}})
+
+	feed(t, r,
+		logRecord{TS: at("13:00:00"), Topic: "ebus/5/dev-1/$description", Payload: lugDesc},
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/lugs-upstream/imported-energy", Payload: []byte("100.0")},
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/lugs-upstream/exported-energy", Payload: []byte("0.0")},
+		logRecord{TS: at("13:00:06"), Topic: "ebus/5/dev-1/lugs-upstream/imported-energy", Payload: []byte("103.0")},
+	)
+
+	var usage []string
+	for _, l := range strings.Split(strings.TrimSpace(qw.buf.String()), "\n") {
+		if strings.HasPrefix(l, "power_usage,") {
+			usage = append(usage, l)
+		}
+	}
+	if len(usage) != 1 {
+		t.Fatalf("want 1 power_usage row, got %d:\n%s", len(usage), qw.buf.String())
+	}
+	if !strings.Contains(usage[0], "period=5000") || !strings.HasSuffix(usage[0], fmt.Sprintf(" %d", at("13:00:06").UnixNano())) {
+		t.Errorf("want period=5000 stamped 13:00:06, got:\n%s", usage[0])
+	}
+}
