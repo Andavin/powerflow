@@ -108,3 +108,20 @@ func TestReplayCommand_RejectsATableSuffixThatIsNotAnIdentifier(t *testing.T) {
 		t.Errorf("code = %d, stderr = %q; want 2 and a message about --table-suffix", code, stderr.String())
 	}
 }
+
+// --allow-overlap reaches the replay: with rows already in the window the
+// command writes anyway instead of refusing.
+func TestReplayCommand_AllowOverlapFlagWritesDespiteExistingRows(t *testing.T) {
+	srv, writes, _ := fakeQuestDB(t, fakeDB{existing: map[string]int{"panel_core": 3}})
+	host, port := hostPort(t, srv.URL)
+	var stdout, stderr bytes.Buffer
+	code := runReplayCommand([]string{
+		"--config", replayConfigFile(t), "--questdb-host", host, "--questdb-port", port,
+		"--from", "2026-11-29T13:00:00Z", "--to", "2026-11-29T14:00:00Z",
+		"--write", "--allow-overlap", coreVoltageLog(t),
+	}, nil, &stdout, &stderr)
+
+	if code != 0 || len(writes()) != 1 {
+		t.Errorf("code = %d, writes = %d; want 0 and the row written. stderr:\n%s", code, len(writes()), stderr.String())
+	}
+}
