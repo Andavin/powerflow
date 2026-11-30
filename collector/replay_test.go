@@ -230,3 +230,17 @@ func TestReplayLogs_DryRunCountsRowsAndSendsNothing(t *testing.T) {
 		t.Errorf("dry run sent data:\n%s", body)
 	}
 }
+
+// With --write the rows are sent to QuestDB, still stamped with the logged time.
+func TestReplayLogs_WriteSendsRowsAtTheLoggedTime(t *testing.T) {
+	srv, sent := captureServer(t)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{coreVoltageLog(t)}, Write: true}
+
+	if _, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger()); err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+	body := sent()
+	if !strings.HasPrefix(body, "panel_core,") || !strings.HasSuffix(body, fmt.Sprintf(" %d\n", at("13:00:01").UnixNano())) {
+		t.Errorf("want the panel_core row sent at 13:00:01, got:\n%s", body)
+	}
+}

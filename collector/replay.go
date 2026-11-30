@@ -124,6 +124,7 @@ func (r *replayer) finish() {
 type replayOptions struct {
 	From, To time.Time // window [From, To)
 	Sources  []string  // log directories, files, or "-" for stdin
+	Write    bool      // send to QuestDB; false is a dry run
 }
 
 // replaySummary reports what a replay did (or, in a dry run, would do).
@@ -148,9 +149,13 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 	}
 
 	sum := replaySummary{Rows: map[string]int{}}
-	drain := func() {
+	drain := func() error {
 		countRows(qw.buf.Bytes(), sum.Rows)
-		qw.discardBuffer()
+		if !opts.Write {
+			qw.discardBuffer()
+			return nil
+		}
+		return qw.Flush()
 	}
 
 	r := newReplayer(cfg.Span, qw, opts.From, opts.To, cfg.QuestDB.parsed, logger)
@@ -160,7 +165,7 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 			return err
 		}
 		if qw.buf.Len() >= sendBytes {
-			drain()
+			return drain()
 		}
 		return nil
 	})
@@ -168,8 +173,7 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 		return sum, err
 	}
 	r.finish()
-	drain()
-	return sum, nil
+	return sum, drain()
 }
 
 // countRows tallies line-protocol rows per table (the name before the first
