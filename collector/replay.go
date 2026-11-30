@@ -2,6 +2,8 @@ package main
 
 import (
 	"log/slog"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -21,6 +23,9 @@ type replayer struct {
 
 	clock   time.Time      // the logged time of the message being replayed
 	pending []pendingWrite // node snapshots queued for the next flush cycle
+
+	primed  map[string][]byte // latest pre-window $description per topic
+	started bool              // first in-window message seen (primes applied)
 }
 
 func newReplayer(span SpanConfig, qdb *QuestDBWriter, from, to time.Time, flushEvery time.Duration, logger *slog.Logger) *replayer {
@@ -45,14 +50,43 @@ func (r *replayer) onUpdate(u UpdateResult) {
 	})
 }
 
-// handle replays one logged message. Only the window [from, to) is replayed.
+// handle replays one logged message. Only the window [from, to) is replayed;
+// before it, the latest $description per device is kept for priming.
 func (r *replayer) handle(rec logRecord) error {
-	if rec.TS.Before(r.from) || !rec.TS.Before(r.to) {
+	if rec.TS.Before(r.from) {
+		if strings.HasSuffix(rec.Topic, "/$description") {
+			if r.primed == nil {
+				r.primed = make(map[string][]byte)
+			}
+			r.primed[rec.Topic] = rec.Payload
+		}
 		return nil
+	}
+	if !rec.TS.Before(r.to) {
+		return nil
+	}
+	if !r.started {
+		r.started = true
+		r.applyPrimed()
 	}
 	r.clock = rec.TS
 	r.collector.Handle(rec.Topic, rec.Payload)
 	return nil
+}
+
+// applyPrimed loads the descriptions seen before the window, as if they had
+// arrived at its start. Without them a mid-stream window has no schema and
+// every update would wait in the pre-description buffer.
+func (r *replayer) applyPrimed() {
+	topics := make([]string, 0, len(r.primed))
+	for t := range r.primed {
+		topics = append(topics, t)
+	}
+	sort.Strings(topics)
+	r.clock = r.from
+	for _, t := range topics {
+		r.collector.Handle(t, r.primed[t])
+	}
 }
 
 // finish runs the last flush cycle for anything still queued.

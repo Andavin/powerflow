@@ -78,3 +78,22 @@ func TestReplayer_OnlyReplaysTheHalfOpenWindow(t *testing.T) {
 		t.Errorf("want exactly one row, at 13:30:00; got:\n%s", qw.buf.String())
 	}
 }
+
+// A window that starts mid-stream has no $description of its own (the panel
+// only publishes it on connect). The latest one before the window is applied
+// at its start, otherwise every in-window update would sit in the
+// pre-description buffer and nothing would be written.
+func TestReplayer_PrimesTheLatestDescriptionFromBeforeTheWindow(t *testing.T) {
+	qw := testWriter(t, "http://127.0.0.1:1", nil)
+	r := newReplayer(testSpan, qw, replayFrom, replayTo, 5*time.Second, testLogger())
+
+	feed(t, r,
+		logRecord{TS: at("12:00:00"), Topic: "ebus/5/dev-1/$description", Payload: coreDescription(t)},
+		logRecord{TS: at("13:10:00"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+	)
+
+	out := qw.buf.String()
+	if !strings.HasPrefix(out, "panel_core,") || !strings.HasSuffix(out, fmt.Sprintf(" %d\n", at("13:10:00").UnixNano())) {
+		t.Errorf("want one panel_core row at 13:10:00; got:\n%s", out)
+	}
+}
