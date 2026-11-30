@@ -129,6 +129,10 @@ type replayOptions struct {
 	Sources  []string  // log directories, files, or "-" for stdin
 	Write    bool      // send to QuestDB; false is a dry run
 
+	// TableSuffix sends every row to "<table><suffix>" (staging tables) so the
+	// result can be validated before it is merged into production.
+	TableSuffix string
+
 	// AllowOverlap writes even if the target tables already hold rows in the
 	// window. Off by default: those rows would be duplicated at slightly
 	// different timestamps.
@@ -161,6 +165,7 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 	if err != nil {
 		return replaySummary{}, err
 	}
+	qw.SetTableSuffix(opts.TableSuffix)
 
 	if opts.Write && !opts.AllowOverlap {
 		if err := checkWindowEmpty(qw, cfg.Span.DeviceID, opts); err != nil {
@@ -198,7 +203,8 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 // time, not the collector's, so they would duplicate rather than replace them.
 func checkWindowEmpty(qw *QuestDBWriter, deviceID string, opts replayOptions) error {
 	var busy []string
-	for _, table := range collectorTables() {
+	for _, base := range collectorTables() {
+		table := base + opts.TableSuffix
 		n, err := qw.queryCount(fmt.Sprintf(
 			"SELECT count() FROM %s WHERE device_id = '%s' AND ts >= '%s' AND ts < '%s'",
 			table, strings.ReplaceAll(deviceID, "'", "''"), questTime(opts.From), questTime(opts.To)))

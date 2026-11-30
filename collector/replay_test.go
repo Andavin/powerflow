@@ -426,3 +426,18 @@ func TestReplayLogs_AllowOverlapWritesDespiteExistingRows(t *testing.T) {
 		t.Errorf("want the panel_core row written, got %q", w)
 	}
 }
+
+// With a staging suffix, rows go to the suffixed tables and the overlap guard
+// checks those tables, so production data in the window doesn't block a
+// replay into staging.
+func TestReplayLogs_TableSuffixWritesToAndGuardsTheStagingTables(t *testing.T) {
+	srv, writes := fakeQuestDB(t, map[string]int{"panel_core": 3}, nil) // production has rows
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{coreVoltageLog(t)}, Write: true, TableSuffix: "_replay"}
+
+	if _, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger()); err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+	if w := writes(); len(w) != 1 || !strings.HasPrefix(w[0], "panel_core_replay,") {
+		t.Errorf("want the row written to panel_core_replay, got %q", w)
+	}
+}
