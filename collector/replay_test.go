@@ -412,3 +412,17 @@ func TestReplayLogs_RefusesToWriteOverAWindowThatAlreadyHasRows(t *testing.T) {
 		t.Errorf("nothing should be written, got %d requests", len(w))
 	}
 }
+
+// AllowOverlap is the explicit escape hatch: the replay writes even though the
+// window already holds rows.
+func TestReplayLogs_AllowOverlapWritesDespiteExistingRows(t *testing.T) {
+	srv, writes := fakeQuestDB(t, map[string]int{"panel_core": 3}, nil)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{coreVoltageLog(t)}, Write: true, AllowOverlap: true}
+
+	if _, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger()); err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+	if w := writes(); len(w) != 1 || !strings.HasPrefix(w[0], "panel_core,") {
+		t.Errorf("want the panel_core row written, got %q", w)
+	}
+}
