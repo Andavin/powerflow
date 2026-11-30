@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -242,5 +243,26 @@ func TestReplayLogs_WriteSendsRowsAtTheLoggedTime(t *testing.T) {
 	body := sent()
 	if !strings.HasPrefix(body, "panel_core,") || !strings.HasSuffix(body, fmt.Sprintf(" %d\n", at("13:00:01").UnixNano())) {
 		t.Errorf("want the panel_core row sent at 13:00:01, got:\n%s", body)
+	}
+}
+
+// A replay must never share a running collector's retry spool. With QuestDB
+// unreachable it fails loudly (re-running is safe: DEDUP makes it idempotent)
+// and must not create, let alone write, the spool_dir from the collector's
+// config. The writer creates its spool dir on startup, so a replay that used
+// the spool at all would leave it behind.
+func TestReplayLogs_UnreachableQuestDBFailsWithoutTouchingTheSpool(t *testing.T) {
+	srv, _ := captureServer(t)
+	cfg := testReplayConfig(t, srv.URL)
+	srv.Close() // nothing listening any more
+	spoolDir := filepath.Join(t.TempDir(), "collector-spool")
+	cfg.QuestDB.SpoolDir = spoolDir
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{coreVoltageLog(t)}, Write: true}
+
+	if _, err := replayLogs(cfg, opts, nil, testLogger()); err == nil {
+		t.Fatal("expected an error when QuestDB is unreachable")
+	}
+	if _, err := os.Stat(spoolDir); !os.IsNotExist(err) {
+		t.Errorf("replay touched the collector's spool dir %s (stat err: %v)", spoolDir, err)
 	}
 }
