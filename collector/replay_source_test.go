@@ -34,3 +34,11 @@ func TestParseLogLine_DecodesBase64Payload(t *testing.T) {
 		t.Errorf("Payload = %q, want the decoded bytes 00 ff", rec.Payload)
 	}
 }
+
+// A record with no topic cannot be routed anywhere; it must be rejected as
+// malformed rather than handed to the collector.
+func TestParseLogLine_RejectsRecordWithoutTopic(t *testing.T) {
+	if _, err := parseLogLine([]byte(`{"ts":"2026-11-29T13:24:47Z","payload":"x"}`)); err == nil {
+		t.Fatal("expected an error for a record with no topic")
+	}
+}

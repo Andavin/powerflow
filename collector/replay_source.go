@@ -32,6 +32,9 @@ func parseLogLine(line []byte) (logRecord, error) {
 	if err := json.Unmarshal(line, &raw); err != nil {
 		return logRecord{}, fmt.Errorf("not a log record: %w", err)
 	}
+	if raw.Topic == "" {
+		return logRecord{}, fmt.Errorf("record has no topic")
+	}
 	ts, err := time.Parse(time.RFC3339Nano, raw.TS)
 	if err != nil {
 		return logRecord{}, fmt.Errorf("bad ts %q: %w", raw.TS, err)
