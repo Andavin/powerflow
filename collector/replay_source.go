@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -109,7 +110,8 @@ func expandSource(src string) ([]string, error) {
 }
 
 func isLogFileName(name string) bool {
-	return !strings.HasPrefix(name, ".") && strings.HasSuffix(name, ".ndjson")
+	return !strings.HasPrefix(name, ".") &&
+		(strings.HasSuffix(name, ".ndjson") || strings.HasSuffix(name, ".ndjson.gz"))
 }
 
 func (r *logReader) readFile(path string, fn func(logRecord) error) error {
@@ -118,7 +120,16 @@ func (r *logReader) readFile(path string, fn func(logRecord) error) error {
 		return err
 	}
 	defer f.Close()
-	return r.readStream(f, path, fn)
+	var in io.Reader = f
+	if strings.HasSuffix(path, ".gz") {
+		zr, err := gzip.NewReader(f)
+		if err != nil {
+			return fmt.Errorf("open %s: %w", path, err)
+		}
+		defer zr.Close()
+		in = zr
+	}
+	return r.readStream(in, path, fn)
 }
 
 func (r *logReader) readStream(in io.Reader, name string, fn func(logRecord) error) error {

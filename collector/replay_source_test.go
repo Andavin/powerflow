@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -96,5 +97,30 @@ func TestLogReader_ReadsDirectoryHourFilesInNameOrder(t *testing.T) {
 	got := readTopics(t, &r, dir)
 	if len(got) != 2 || got[0] != "earlier" || got[1] != "later" {
 		t.Errorf("topics = %v, want [earlier later]", got)
+	}
+}
+
+// Archived hour files are often gzipped (e.g. kept on a Pi); they are read
+// transparently and still sort into time order with uncompressed ones.
+func TestLogReader_ReadsGzippedHourFiles(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.Create(filepath.Join(dir, "2026-11-29T13.ndjson.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := gzip.NewWriter(f)
+	if _, err := zw.Write([]byte(`{"ts":"2026-11-29T13:00:00Z","topic":"compressed","payload":"1"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	writeTestFile(t, filepath.Join(dir, "2026-11-29T14.ndjson"), `{"ts":"2026-11-29T14:00:00Z","topic":"plain","payload":"1"}`+"\n")
+
+	var r logReader
+	got := readTopics(t, &r, dir)
+	if len(got) != 2 || got[0] != "compressed" || got[1] != "plain" {
+		t.Errorf("topics = %v, want [compressed plain]", got)
 	}
 }
