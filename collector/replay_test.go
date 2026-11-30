@@ -1,7 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"net"
+	"net/url"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -164,5 +169,64 @@ func TestQuestDBWriter_TableSuffixRenamesEveryTargetTable(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(qw.buf.String()), "\n")
 	if len(lines) != 2 || !strings.HasPrefix(lines[0], "circuits_replay,") || !strings.HasPrefix(lines[1], "power_usage_replay,") {
 		t.Errorf("rows not sent to suffixed tables:\n%s", qw.buf.String())
+	}
+}
+
+// writeLog writes records as an mqttlog NDJSON file.
+func writeLog(t *testing.T, path string, recs ...logRecord) {
+	t.Helper()
+	var b strings.Builder
+	for _, r := range recs {
+		line, err := json.Marshal(map[string]string{
+			"ts": r.TS.Format(time.RFC3339Nano), "topic": r.Topic, "payload": string(r.Payload),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Write(line)
+		b.WriteByte('\n')
+	}
+	writeTestFile(t, path, b.String())
+}
+
+// testReplayConfig is a collector config pointed at a fake QuestDB.
+func testReplayConfig(t *testing.T, baseURL string) *Config {
+	t.Helper()
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, portStr, _ := net.SplitHostPort(u.Host)
+	port, _ := strconv.Atoi(portStr)
+	cfg := &Config{Span: testSpan, QuestDB: QuestDBConfig{Host: host, HTTPPort: port, ILPPort: port}}
+	cfg.QuestDB.parsed = 5 * time.Second
+	return cfg
+}
+
+// coreVoltageLog is a log with a description and one in-window voltage reading.
+func coreVoltageLog(t *testing.T) string {
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path,
+		logRecord{TS: at("13:00:00"), Topic: "ebus/5/dev-1/$description", Payload: coreDescription(t)},
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+	)
+	return path
+}
+
+// Without --write the replay is a dry run: it reports what it would write per
+// table and sends nothing to QuestDB.
+func TestReplayLogs_DryRunCountsRowsAndSendsNothing(t *testing.T) {
+	srv, sent := captureServer(t)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{coreVoltageLog(t)}}
+
+	sum, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger())
+	if err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+	if sum.Rows["panel_core"] != 1 {
+		t.Errorf("Rows = %v, want panel_core: 1", sum.Rows)
+	}
+	if body := sent(); body != "" {
+		t.Errorf("dry run sent data:\n%s", body)
 	}
 }

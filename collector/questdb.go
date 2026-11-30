@@ -229,6 +229,12 @@ func (q *QuestDBWriter) SetTableSuffix(suffix string) {
 	q.tableSuffix = suffix
 }
 
+// discardBuffer drops everything buffered without sending it (dry runs).
+func (q *QuestDBWriter) discardBuffer() {
+	q.buf.Reset()
+	q.pending = make(map[string]bool)
+}
+
 // emit appends a built line for table to the buffer, renamed to the suffixed
 // table when one is set. Table names are plain identifiers, so the line starts
 // with the name verbatim.

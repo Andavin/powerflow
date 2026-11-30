@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"io"
 	"log/slog"
 	"sort"
 	"strings"
@@ -116,4 +118,66 @@ func (r *replayer) cycle() {
 // finish runs the last flush cycle for anything still queued.
 func (r *replayer) finish() {
 	r.cycle()
+}
+
+// replayOptions selects what to replay and where to.
+type replayOptions struct {
+	From, To time.Time // window [From, To)
+	Sources  []string  // log directories, files, or "-" for stdin
+}
+
+// replaySummary reports what a replay did (or, in a dry run, would do).
+type replaySummary struct {
+	Rows map[string]int // rows per base table
+}
+
+// sendBytes is how much buffered line protocol triggers a send (or, in a dry
+// run, a count-and-discard), keeping memory flat over long windows.
+const sendBytes = 1 << 20
+
+// replayLogs replays the window from the given sources through the collector
+// pipeline. It is a separate process from any running collector and shares
+// nothing with it: no MQTT connection, no health server, no watchdog, and no
+// retry spool.
+func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.Logger) (replaySummary, error) {
+	qcfg := cfg.QuestDB
+	qcfg.SpoolDir = "" // never touch a live collector's retry spool
+	qw, err := NewQuestDBWriter(qcfg, cfg.Span.DeviceID, logger)
+	if err != nil {
+		return replaySummary{}, err
+	}
+
+	sum := replaySummary{Rows: map[string]int{}}
+	drain := func() {
+		countRows(qw.buf.Bytes(), sum.Rows)
+		qw.discardBuffer()
+	}
+
+	r := newReplayer(cfg.Span, qw, opts.From, opts.To, cfg.QuestDB.parsed, logger)
+	reader := logReader{Stdin: stdin}
+	err = reader.each(opts.Sources, func(rec logRecord) error {
+		if err := r.handle(rec); err != nil {
+			return err
+		}
+		if qw.buf.Len() >= sendBytes {
+			drain()
+		}
+		return nil
+	})
+	if err != nil {
+		return sum, err
+	}
+	r.finish()
+	drain()
+	return sum, nil
+}
+
+// countRows tallies line-protocol rows per table (the name before the first
+// ',' or ' '; table names are plain identifiers).
+func countRows(buf []byte, into map[string]int) {
+	for _, line := range bytes.Split(buf, []byte{'\n'}) {
+		if i := bytes.IndexAny(line, ", "); i > 0 {
+			into[string(line[:i])]++
+		}
+	}
 }
