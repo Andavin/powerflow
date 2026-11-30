@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -122,5 +123,15 @@ func TestLogReader_ReadsGzippedHourFiles(t *testing.T) {
 	got := readTopics(t, &r, dir)
 	if len(got) != 2 || got[0] != "compressed" || got[1] != "plain" {
 		t.Errorf("topics = %v, want [compressed plain]", got)
+	}
+}
+
+// "-" reads from stdin, so logs on another machine can be streamed in without
+// any network code in the tool: ssh pi 'cat /log/*.ndjson' | ... replay ... -
+func TestLogReader_ReadsStdinForDash(t *testing.T) {
+	r := logReader{Stdin: strings.NewReader(`{"ts":"2026-11-29T13:00:00Z","topic":"piped","payload":"1"}` + "\n")}
+	got := readTopics(t, &r, "-")
+	if len(got) != 1 || got[0] != "piped" {
+		t.Errorf("topics = %v, want [piped]", got)
 	}
 }

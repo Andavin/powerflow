@@ -63,6 +63,8 @@ const maxLogLine = 16 << 20
 // logReader streams records from raw-log sources in order, counting lines it
 // had to skip.
 type logReader struct {
+	Stdin io.Reader // source for "-"
+
 	Lines     int // non-blank lines read
 	Malformed int // lines that were not valid records (skipped)
 }
@@ -71,6 +73,15 @@ type logReader struct {
 // error fn returns.
 func (r *logReader) each(sources []string, fn func(logRecord) error) error {
 	for _, src := range sources {
+		if src == "-" {
+			if r.Stdin == nil {
+				return fmt.Errorf("source \"-\" given but no stdin available")
+			}
+			if err := r.readStream(r.Stdin, "stdin", fn); err != nil {
+				return err
+			}
+			continue
+		}
 		files, err := expandSource(src)
 		if err != nil {
 			return err
