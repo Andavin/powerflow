@@ -1,6 +1,14 @@
 package main
 
-import "testing"
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
 
 // filterToAllowed keeps declared properties, pinned columns, and name; drops
 // anything else a described node published.
@@ -33,5 +41,63 @@ func TestAllPinnedColumnsIncludesCritical(t *testing.T) {
 		if !pins[col] {
 			t.Errorf("expected %q in pinned columns", col)
 		}
+	}
+}
+
+// captureServer records every /write body QuestDB would receive.
+func captureServer(t *testing.T) (*httptest.Server, func() string) {
+	t.Helper()
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(b))
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Join(bodies, "")
+	}
+}
+
+// lugReadings puts two upstream-lug counter readings 5 s apart into state, with
+// the energy baseline taken from the first, and returns the batch for the second.
+func lugReadings(t *testing.T, tracker *EnergyTracker) (*State, []pendingWrite) {
+	t.Helper()
+	clk := newFakeClock()
+	s := newPostDescState(t, time.Hour)
+	s.SetClock(clk.Now)
+	s.Update("lugs-upstream", "imported-energy", []byte("100.0"))
+	s.Update("lugs-upstream", "exported-energy", []byte("0.0"))
+	tracker.Process(s) // baseline
+	clk.Advance(5 * time.Second)
+	s.Update("lugs-upstream", "imported-energy", []byte("103.0"))
+	return s, []pendingWrite{{nodeID: "lugs-upstream", props: s.NodeValues("lugs-upstream"), ts: clk.Now()}}
+}
+
+// Characterization: one flush writes the batch's node snapshots plus the energy
+// deltas they imply, and sends them to QuestDB in one request.
+func TestFlushBatch_SendsNodeRowsAndEnergyDeltas(t *testing.T) {
+	srv, sent := captureServer(t)
+	qw := testWriter(t, srv.URL, nil)
+	tracker := newTestEnergyTracker()
+	s, batch := lugReadings(t, tracker)
+
+	var count uint64
+	flushBatch(batch, qw, tracker, s, false, allPinnedColumns(), testLogger(), &count)
+
+	body := sent()
+	if !strings.Contains(body, "panel_lugs,") {
+		t.Errorf("no panel_lugs row sent:\n%s", body)
+	}
+	if !strings.Contains(body, "power_usage,") {
+		t.Errorf("no power_usage delta sent:\n%s", body)
+	}
+	if count != 1 {
+		t.Errorf("flush count = %d, want 1", count)
 	}
 }
