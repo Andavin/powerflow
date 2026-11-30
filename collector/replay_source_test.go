@@ -81,3 +81,20 @@ not json
 		t.Errorf("Malformed = %d, want 1", r.Malformed)
 	}
 }
+
+// A log directory is read as its hourly files in name (= chronological) order,
+// whatever order they were created in; non-log files such as mqttlog's
+// .status.json are ignored.
+func TestLogReader_ReadsDirectoryHourFilesInNameOrder(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "2026-11-29T14.ndjson"), `{"ts":"2026-11-29T14:00:00Z","topic":"later","payload":"1"}`+"\n")
+	writeTestFile(t, filepath.Join(dir, "2026-11-29T13.ndjson"), `{"ts":"2026-11-29T13:00:00Z","topic":"earlier","payload":"1"}`+"\n")
+	writeTestFile(t, filepath.Join(dir, ".status.json"), `{"ok":true}`)
+	writeTestFile(t, filepath.Join(dir, "notes.txt"), "not a log\n")
+
+	var r logReader
+	got := readTopics(t, &r, dir)
+	if len(got) != 2 || got[0] != "earlier" || got[1] != "later" {
+		t.Errorf("topics = %v, want [earlier later]", got)
+	}
+}

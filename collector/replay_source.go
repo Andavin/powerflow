@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -67,11 +70,46 @@ type logReader struct {
 // error fn returns.
 func (r *logReader) each(sources []string, fn func(logRecord) error) error {
 	for _, src := range sources {
-		if err := r.readFile(src, fn); err != nil {
+		files, err := expandSource(src)
+		if err != nil {
 			return err
+		}
+		for _, f := range files {
+			if err := r.readFile(f, fn); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+// expandSource turns a source into the files to read: a directory becomes its
+// log files in name order (mqttlog names them YYYY-MM-DDTHH, so name order is
+// time order); anything else is read as given.
+func expandSource(src string) ([]string, error) {
+	info, err := os.Stat(src)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return []string{src}, nil
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, e := range entries {
+		if !e.IsDir() && isLogFileName(e.Name()) {
+			files = append(files, filepath.Join(src, e.Name()))
+		}
+	}
+	sort.Strings(files)
+	return files, nil
+}
+
+func isLogFileName(name string) bool {
+	return !strings.HasPrefix(name, ".") && strings.HasSuffix(name, ".ndjson")
 }
 
 func (r *logReader) readFile(path string, fn func(logRecord) error) error {
