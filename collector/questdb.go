@@ -463,8 +463,11 @@ func (q *QuestDBWriter) Flush() error {
 		// table's batch every 5s (the failure mode that silently stalled the
 		// circuits table for ~36h).
 		for _, r := range parseColumnRejections(text) {
-			rejected[r.table] = true
-			if q.quarantineColumn(r.table, r.column) {
+			// QuestDB names the physical (possibly suffixed) table; rows are
+			// built, and quarantine is looked up, by base name.
+			table := strings.TrimSuffix(r.table, q.tableSuffix)
+			rejected[table] = true
+			if q.quarantineColumn(table, r.column) {
 				q.logger.Error("QuestDB rejected a column; quarantining it so the table recovers (drops just this column until restart)",
 					"table", r.table, "column", r.column)
 			}

@@ -269,3 +269,27 @@ func TestNewQuestDBWriter_DoesNotDial(t *testing.T) {
 		t.Fatal("expected a writer")
 	}
 }
+
+// QuestDB names the suffixed table in a rejection. The writer must quarantine
+// the column under the base name it builds rows with, or the self-heal never
+// applies during a replay and that table's batches keep failing.
+func TestQuestDBWriter_QuarantinesSuffixedTableRejectionsUnderBaseName(t *testing.T) {
+	body := `{"code":"invalid","message":"failed to parse line protocol:\nerrors encountered on line(s):\nerror in line 1: table: circuits_replay, column: priority; cast error from protocol type: STRING to column type: LONG","line":1,"errorId":"x"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	qw := testWriter(t, srv.URL, nil)
+	qw.SetTableSuffix("_replay")
+	props := map[string]interface{}{"priority": "NEVER", "active-power": 5.0}
+
+	qw.WriteNodeUpdate("c1", props, time.Unix(0, 0), true, "circuit")
+	_ = qw.Flush()
+	qw.WriteNodeUpdate("c1", props, time.Unix(5, 0), true, "circuit")
+
+	if out := qw.buf.String(); strings.Contains(out, "priority") || !strings.Contains(out, "active_power=") {
+		t.Errorf("after the rejection, priority should be dropped and the rest kept:\n%s", out)
+	}
+}
