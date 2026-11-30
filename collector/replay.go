@@ -35,6 +35,8 @@ type replayer struct {
 
 	primed  map[string][]byte // latest pre-window $description per topic
 	started bool              // first in-window message seen (primes applied)
+
+	cov replaySummary // coverage of the window (InWindow, First, Last, LargestGap*)
 }
 
 func newReplayer(span SpanConfig, qdb *QuestDBWriter, from, to time.Time, flushEvery time.Duration, logger *slog.Logger) *replayer {
@@ -78,8 +80,13 @@ func (r *replayer) handle(rec logRecord) error {
 	}
 	if !r.started {
 		r.started = true
+		r.cov.First = rec.TS
 		r.applyPrimed()
+	} else if gap := rec.TS.Sub(r.cov.Last); gap > r.cov.LargestGap {
+		r.cov.LargestGap, r.cov.LargestGapAt = gap, r.cov.Last
 	}
+	r.cov.InWindow++
+	r.cov.Last = rec.TS
 	// Run the flush cycle the live collector's ticker would have run before this
 	// message arrived. Boundaries with nothing queued were no-ops live, so one
 	// cycle covers any number of empty boundaries.
@@ -141,6 +148,14 @@ type replayOptions struct {
 
 // replaySummary reports what a replay did (or, in a dry run, would do).
 type replaySummary struct {
+	Messages  int // valid records read from the sources (all, not just the window)
+	Malformed int // lines skipped because they were not valid records
+	InWindow  int // records inside [From, To), i.e. actually replayed
+
+	First, Last  time.Time     // first and last replayed record
+	LargestGap   time.Duration // longest silence between consecutive replayed records
+	LargestGapAt time.Time     // when that silence began
+
 	Rows   map[string]int // rows per table, from the final pass
 	Passes int            // >1 when QuestDB rejected columns and the window was re-sent
 }
@@ -193,7 +208,7 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 		sum.Passes++
 		sum.Rows = map[string]int{}
 		before := qw.quarantineSize()
-		if err := replayPass(cfg, opts, stdin, qw, sum.Rows, logger); err != nil {
+		if err := replayPass(cfg, opts, stdin, qw, &sum, logger); err != nil {
 			return sum, err
 		}
 		if !opts.Write || qw.quarantineSize() == before {
@@ -324,9 +339,9 @@ func copyStdinSource(sources []string, stdin io.Reader) ([]string, func(), error
 
 // replayPass reads the sources once, replaying the window with a fresh
 // collector state, and sends (or in a dry run, counts) what it produces.
-func replayPass(cfg *Config, opts replayOptions, stdin io.Reader, qw *QuestDBWriter, rows map[string]int, logger *slog.Logger) error {
+func replayPass(cfg *Config, opts replayOptions, stdin io.Reader, qw *QuestDBWriter, sum *replaySummary, logger *slog.Logger) error {
 	drain := func() error {
-		countRows(qw.buf.Bytes(), rows)
+		countRows(qw.buf.Bytes(), sum.Rows)
 		if !opts.Write {
 			qw.discardBuffer()
 			return nil
@@ -356,6 +371,9 @@ func replayPass(cfg *Config, opts replayOptions, stdin io.Reader, qw *QuestDBWri
 		return err
 	}
 	r.finish()
+	sum.Messages, sum.Malformed = reader.Lines-reader.Malformed, reader.Malformed
+	sum.InWindow, sum.First, sum.Last = r.cov.InWindow, r.cov.First, r.cov.Last
+	sum.LargestGap, sum.LargestGapAt = r.cov.LargestGap, r.cov.LargestGapAt
 	return drain()
 }
 

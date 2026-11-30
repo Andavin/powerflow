@@ -501,3 +501,36 @@ func TestReplayLogs_ClonesTheProductionSchemaForStagingTables(t *testing.T) {
 		t.Errorf("clone should not carry a trailing semicolon:\n%s", clone)
 	}
 }
+
+// A replay is only trustworthy if its coverage is visible: how much was read,
+// what was skipped, the span actually replayed, and the largest silence inside
+// it (a logger stall shows up here).
+func TestReplayLogs_SummaryReportsCoverageOfTheWindow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path,
+		logRecord{TS: at("12:59:00"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("1")},
+		logRecord{TS: at("13:00:00"), Topic: "ebus/5/dev-1/$description", Payload: coreDescription(t)},
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("2")},
+		logRecord{TS: at("13:00:31"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("3")},
+	)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("torn line\n")
+	f.Close()
+
+	sum, err := replayLogs(testReplayConfig(t, "http://127.0.0.1:1"), replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}}, nil, testLogger())
+	if err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+	if sum.Messages != 4 || sum.Malformed != 1 || sum.InWindow != 3 {
+		t.Errorf("Messages/Malformed/InWindow = %d/%d/%d, want 4/1/3", sum.Messages, sum.Malformed, sum.InWindow)
+	}
+	if !sum.First.Equal(at("13:00:00")) || !sum.Last.Equal(at("13:00:31")) {
+		t.Errorf("First/Last = %v/%v, want 13:00:00/13:00:31", sum.First, sum.Last)
+	}
+	if sum.LargestGap != 30*time.Second || !sum.LargestGapAt.Equal(at("13:00:01")) {
+		t.Errorf("LargestGap = %v at %v, want 30s at 13:00:01", sum.LargestGap, sum.LargestGapAt)
+	}
+}
