@@ -44,30 +44,39 @@ but the collector stamps messages with arrival time, so it cannot backfill.
 - `power_usage_recon_20261129` — 858 synthetic rows for the whole 5h40m gap.
   Do NOT merge as-is: ~4h of it is covered by real data in the raw logs.
 
-## Nov 29 recovery (staged in production QuestDB, not merged yet)
+## Nov 29 recovery — MERGED into production 2026-11-30 (owner approved)
 - Replayed real data, wired logger, six windows each starting at a reconnect snapshot
   (A 09:07:40.6-09:07:52.2, B 11:33:13.9-11:35:41.39, C1 12:10:22.9-12:15:25,
   C2 12:19:40-12:20:07, C3 12:25:03.6-12:34:57.5, D 13:24:53.3-17:25:56.6, all Z):
-  486,541 rows in `<table>_replay_20261129` (circuits 323,684; panel_lugs 81,386;
-  power_flows 37,180; power_usage 28,588; panel_core 15,482; panel_bess 221).
-- Estimated `power_usage` rows for the 99.3 minutes no logger captured, in
-  `power_usage_est_20261129`: per node, counter change minus what real + replayed rows hold;
-  placed on 10-minute marks (period 600000) by the SPAN app's record where available.
-- Validation: staged rows only inside production's holes; replayed energy rows equal counter
-  changes exactly; closure 08:00-18:30Z within 3.7 Wh of 26,094 Wh whole home (3 Wh at the
-  17:25:56 seam deliberately unfilled); per-bucket agreement with the app for 7 circuits.
-- Scripts and logs: `/opt/span-stats/recovery/2026-11-29/scripts/` (windows.txt,
-  replay_prod.sh, estimates.py, validate_replay.py, validate_final.py, merge.py).
-- Obsolete: `power_usage_recon_20261129` (858 rows for the whole gap). Never merge it.
+  486,541 rows (circuits 323,684; panel_lugs 81,386; power_flows 37,180; power_usage 28,588;
+  panel_core 15,482; panel_bess 221).
+- 354 estimated `power_usage` rows (period 600000, 15 ten-minute marks 08:50-13:20Z) for the
+  99 minutes no logger captured: per node, counter change minus what real + replayed rows
+  hold; placed per bucket by the SPAN app's record where available.
+- Independent agent verified before the merge: every staged row rebuilt from the raw log
+  (0 mismatches), no overlap or key collisions, closure 0.00 Wh on outages 1 and 2.
+- After the merge, on production alone: row counts as predicted; `power_flows_1h` refreshed
+  (hours 12-16Z now present); 08:00-18:30Z closes at 26,094.1 Wh with +2.4 Wh residual
+  (5-second seam at 17:25:56 left unfilled on purpose); 99 minutes remain without
+  high-resolution rows.
+- Known limits: `power_flows_1h` hours 12 and 13 average 15 and 35 minutes of samples;
+  one replayed downstream row at 12:15:22.95 has avg_export_w 43,200 (timestamps compressed
+  by a 5 s stall, energy correct); ~31 Wh of Heat Pump energy before 09:00 sits in the 09:00
+  bucket because production's own late-stamped rows fill 08:50.
+- Scripts, logs, exports: `/opt/span-stats/recovery/2026-11-29/` (second copy on the NAS pool
+  at `/mnt/storage/data/span-recovery/2026-11-29`).
+- Staging tables still in QuestDB, to drop only with the owner's approval:
+  8 x `*_replay_20261129`, `power_usage_est_20261129`, and the obsolete
+  `power_usage_recon_20261129`.
 
 ## Next steps
-1. Merge the staged tables (merge.py --yes-merge) once the owner approves; verify; then drop
-   the staging tables with approval.
+1. Drop the staging tables once the owner approves.
 2. Review and merge PR #47; CI publishes the 5.1.0 image (amd64 + arm64).
 3. Then, per the owner: Raspberry Pi logger and automatic recovery (detect a hole, replay the
    Pi's or the server's raw logs into it). Replay needs the mid-stream priming fix first
    (prime all non-energy properties, not only $description) for windows that do not start
-   at a reconnect snapshot.
+   at a reconnect snapshot. Auto-recovery must also skip backlog bursts (stall-end
+   timestamps) and start windows at reconnect snapshots, as done by hand here.
 
 ## Gotchas
 - `docker logs --since` takes local time (MST); filter on ISO timestamps instead.
