@@ -22,3 +22,15 @@ func TestParseLogLine_ReadsTimestampTopicAndPayload(t *testing.T) {
 		t.Errorf("Payload = %q, want 120.5", rec.Payload)
 	}
 }
+
+// mqttlog stores payloads that are not valid UTF-8 as base64 with
+// "enc":"base64"; the replay must hand the collector the original bytes.
+func TestParseLogLine_DecodesBase64Payload(t *testing.T) {
+	rec, err := parseLogLine([]byte(`{"ts":"2026-11-29T13:24:47Z","topic":"t","payload":"AP8=","enc":"base64"}`))
+	if err != nil {
+		t.Fatalf("parseLogLine: %v", err)
+	}
+	if string(rec.Payload) != "\x00\xff" {
+		t.Errorf("Payload = %q, want the decoded bytes 00 ff", rec.Payload)
+	}
+}

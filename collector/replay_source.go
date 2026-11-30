@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -21,6 +22,8 @@ type rawLogRecord struct {
 	TS      string `json:"ts"`
 	Topic   string `json:"topic"`
 	Payload string `json:"payload"`
+	// Enc is "base64" when the payload was not valid UTF-8.
+	Enc string `json:"enc"`
 }
 
 // parseLogLine decodes one raw-log line into a logRecord.
@@ -33,5 +36,11 @@ func parseLogLine(line []byte) (logRecord, error) {
 	if err != nil {
 		return logRecord{}, fmt.Errorf("bad ts %q: %w", raw.TS, err)
 	}
-	return logRecord{TS: ts.UTC(), Topic: raw.Topic, Payload: []byte(raw.Payload)}, nil
+	payload := []byte(raw.Payload)
+	if raw.Enc == "base64" {
+		if payload, err = base64.StdEncoding.DecodeString(raw.Payload); err != nil {
+			return logRecord{}, fmt.Errorf("bad base64 payload: %w", err)
+		}
+	}
+	return logRecord{TS: ts.UTC(), Topic: raw.Topic, Payload: payload}, nil
 }
