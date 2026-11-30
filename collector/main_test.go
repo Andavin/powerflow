@@ -101,3 +101,24 @@ func TestFlushBatch_SendsNodeRowsAndEnergyDeltas(t *testing.T) {
 		t.Errorf("flush count = %d, want 1", count)
 	}
 }
+
+// bufferBatch does a flush cycle's work (node rows + energy deltas) into the
+// writer's buffer but sends nothing, so replay can batch many cycles per send.
+func TestBufferBatch_BuffersRowsAndDeltasWithoutSending(t *testing.T) {
+	srv, sent := captureServer(t)
+	qw := testWriter(t, srv.URL, nil)
+	tracker := newTestEnergyTracker()
+	s, batch := lugReadings(t, tracker)
+
+	deltas := bufferBatch(batch, qw, tracker, s, false, allPinnedColumns(), testLogger())
+
+	if deltas != 1 {
+		t.Errorf("deltas = %d, want 1", deltas)
+	}
+	if body := sent(); body != "" {
+		t.Errorf("bufferBatch sent a request:\n%s", body)
+	}
+	if !strings.Contains(qw.buf.String(), "panel_lugs,") || !strings.Contains(qw.buf.String(), "power_usage,") {
+		t.Errorf("buffer missing rows:\n%s", qw.buf.String())
+	}
+}

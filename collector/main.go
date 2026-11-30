@@ -254,6 +254,25 @@ func flushBatch(batch []pendingWrite, qdb *QuestDBWriter, energy *EnergyTracker,
 		return
 	}
 
+	deltas := bufferBatch(batch, qdb, energy, state, strictSchema, pins, logger)
+
+	if err := qdb.Flush(); err != nil {
+		logger.Error("QuestDB flush failed", "error", err)
+	}
+
+	*count++
+	logger.Info("batch flushed",
+		"cycle", *count,
+		"updates", len(batch),
+		"deltas", deltas,
+	)
+}
+
+// bufferBatch writes one flush cycle's work into the writer's buffer without
+// sending it: each queued node snapshot, then the energy deltas computed from
+// current state. It returns the number of deltas. flushBatch sends after every
+// cycle; replay batches many cycles per request.
+func bufferBatch(batch []pendingWrite, qdb *QuestDBWriter, energy *EnergyTracker, state *State, strictSchema bool, pins map[string]bool, logger *slog.Logger) int {
 	for _, pw := range batch {
 		props := pw.props
 		described := state.IsDescribedNode(pw.nodeID)
@@ -267,17 +286,7 @@ func flushBatch(batch []pendingWrite, qdb *QuestDBWriter, energy *EnergyTracker,
 
 	deltas := energy.Process(state)
 	qdb.WriteEnergyDeltas(deltas)
-
-	if err := qdb.Flush(); err != nil {
-		logger.Error("QuestDB flush failed", "error", err)
-	}
-
-	*count++
-	logger.Info("batch flushed",
-		"cycle", *count,
-		"updates", len(batch),
-		"deltas", len(deltas),
-	)
+	return len(deltas)
 }
 
 // filterToAllowed drops properties a described node published that its
