@@ -135,3 +135,19 @@ func TestLogReader_ReadsStdinForDash(t *testing.T) {
 		t.Errorf("topics = %v, want [piped]", got)
 	}
 }
+
+// mqttlog writes records in arrival order (2M records from both loggers on
+// 2026-11-29 never step backwards). A record that jumps back means mixed
+// sources (e.g. both loggers' files in one run); replaying that would feed the
+// collector a scrambled timeline, so the reader must fail loudly instead.
+func TestLogReader_RejectsRecordsThatGoBackInTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mixed.ndjson")
+	writeTestFile(t, path, `{"ts":"2026-11-29T13:00:10Z","topic":"a","payload":"1"}
+{"ts":"2026-11-29T13:00:00Z","topic":"b","payload":"2"}
+`)
+	var r logReader
+	err := r.each([]string{path}, func(logRecord) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "out of order") {
+		t.Fatalf("err = %v, want an out-of-order error", err)
+	}
+}

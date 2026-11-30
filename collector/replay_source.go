@@ -67,6 +67,8 @@ type logReader struct {
 
 	Lines     int // non-blank lines read
 	Malformed int // lines that were not valid records (skipped)
+
+	last time.Time // timestamp of the previous record, for the order check
 }
 
 // each calls fn for every record in sources, in order. It stops at the first
@@ -157,6 +159,12 @@ func (r *logReader) readStream(in io.Reader, name string, fn func(logRecord) err
 			r.Malformed++
 			continue
 		}
+		if rec.TS.Before(r.last) {
+			return fmt.Errorf("%s: record at %s is out of order (previous record %s); "+
+				"are logs from two loggers mixed in one run?",
+				name, rec.TS.Format(time.RFC3339Nano), r.last.Format(time.RFC3339Nano))
+		}
+		r.last = rec.TS
 		if err := fn(rec); err != nil {
 			return err
 		}
