@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"log/slog"
 	"sort"
@@ -178,7 +179,14 @@ func replayPass(cfg *Config, opts replayOptions, stdin io.Reader, qw *QuestDBWri
 			qw.discardBuffer()
 			return nil
 		}
-		return qw.Flush()
+		qw.unattributed = ""
+		if err := qw.Flush(); err != nil {
+			return err
+		}
+		if qw.unattributed != "" {
+			return fmt.Errorf("QuestDB rejected rows without naming a column, so they cannot be recovered by re-sending: %s", qw.unattributed)
+		}
+		return nil
 	}
 
 	r := newReplayer(cfg.Span, qw, opts.From, opts.To, cfg.QuestDB.parsed, logger)

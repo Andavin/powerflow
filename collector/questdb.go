@@ -222,6 +222,10 @@ type QuestDBWriter struct {
 	// tableSuffix, when set, is appended to every table written to (replay's
 	// staging tables). Health, quarantine and pins stay keyed by base name.
 	tableSuffix string
+
+	// unattributed is QuestDB's response to the last rejection it did not pin
+	// on a column (rows a quarantine cannot recover). Replay fails on it.
+	unattributed string
 }
 
 // SetTableSuffix sends every row to "<table><suffix>" instead of "<table>".
@@ -493,6 +497,7 @@ func (q *QuestDBWriter) Flush() error {
 			// failure still trips the watchdog rather than looking healthy.
 			q.logger.Error("QuestDB rejected ILP rows (unattributable)",
 				"status", resp.StatusCode, "response", text)
+			q.unattributed = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, text)
 			for t := range pending {
 				rejected[t] = true
 			}

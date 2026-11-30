@@ -316,3 +316,21 @@ func TestReplayLogs_RePassesWithLearnedQuarantineWhenQuestDBRejectsAColumn(t *te
 		t.Errorf("Passes = %d, want 2", sum.Passes)
 	}
 }
+
+// A rejection QuestDB doesn't attribute to a column can't be healed by a
+// quarantine; the live writer logs it and moves on, which in a replay would
+// silently lose rows. The replay must fail and say what QuestDB said.
+func TestReplayLogs_FailsOnARejectionNotAttributedToAColumn(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"code":"invalid","message":"table is suspended"}`))
+	}))
+	defer srv.Close()
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{coreVoltageLog(t)}, Write: true}
+
+	_, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger())
+	if err == nil || !strings.Contains(err.Error(), "table is suspended") {
+		t.Fatalf("err = %v, want a failure carrying QuestDB's message", err)
+	}
+}
