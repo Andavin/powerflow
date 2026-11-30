@@ -12,7 +12,7 @@ The raw loggers captured ~4h19m of it at full resolution; ~1h40m is truly lost
 but the collector stamps messages with arrival time, so it cannot backfill.
 
 ## Progress
-- 🔄 PR: `replay` subcommand (branch `feature/collector-replay`)
+- 🔄 PR #47 (draft): `replay` subcommand — https://github.com/Andavin/powerflow/pull/47
 
 ## Key decisions
 - Subcommand of the existing binary (all code is `package main`), so it ships in
