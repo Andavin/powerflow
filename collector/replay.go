@@ -45,8 +45,11 @@ func (r *replayer) onUpdate(u UpdateResult) {
 	})
 }
 
-// handle replays one logged message.
+// handle replays one logged message. Only the window [from, to) is replayed.
 func (r *replayer) handle(rec logRecord) error {
+	if rec.TS.Before(r.from) || !rec.TS.Before(r.to) {
+		return nil
+	}
 	r.clock = rec.TS
 	r.collector.Handle(rec.Topic, rec.Payload)
 	return nil

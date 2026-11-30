@@ -59,3 +59,22 @@ func TestReplayer_WritesRowsAtTheLoggedTime(t *testing.T) {
 		t.Errorf("row not stamped at the logged time %v:\n%s", logged, out)
 	}
 }
+
+// Only messages in [from, to) are replayed: one just before the window and one
+// exactly at its end produce nothing.
+func TestReplayer_OnlyReplaysTheHalfOpenWindow(t *testing.T) {
+	qw := testWriter(t, "http://127.0.0.1:1", nil)
+	r := newReplayer(testSpan, qw, replayFrom, replayTo, 5*time.Second, testLogger())
+
+	feed(t, r,
+		logRecord{TS: at("12:59:59"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("1")},
+		logRecord{TS: at("13:00:00"), Topic: "ebus/5/dev-1/$description", Payload: coreDescription(t)},
+		logRecord{TS: at("13:30:00"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("2")},
+		logRecord{TS: at("14:00:00"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("3")},
+	)
+
+	lines := strings.Split(strings.TrimSpace(qw.buf.String()), "\n")
+	if len(lines) != 1 || !strings.HasSuffix(lines[0], fmt.Sprintf(" %d", at("13:30:00").UnixNano())) {
+		t.Errorf("want exactly one row, at 13:30:00; got:\n%s", qw.buf.String())
+	}
+}
