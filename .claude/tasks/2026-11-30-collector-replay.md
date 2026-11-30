@@ -12,7 +12,12 @@ The raw loggers captured ~4h19m of it at full resolution; ~1h40m is truly lost
 but the collector stamps messages with arrival time, so it cannot backfill.
 
 ## Progress
-- 🔄 PR #47 (draft): `replay` subcommand — https://github.com/Andavin/powerflow/pull/47
+- 🔄 PR #47 (draft, feature complete, awaiting review): `replay` subcommand — https://github.com/Andavin/powerflow/pull/47
+  - 39 new tests (164 total); guards mutation-checked
+  - End-to-end on an isolated QuestDB 10.1.0 with prod schema + real Nov 29 logs:
+    423,941 messages replayed for 13:24:46–17:25:56Z; Heat Pump energy equals
+    the raw counter delta (4,818.3 Wh); overlap guard and DEDUP idempotency hold
+  - Collector bumped to 5.1.0 (image tag comes from `const version`)
 
 ## Key decisions
 - Subcommand of the existing binary (all code is `package main`), so it ships in
@@ -31,12 +36,20 @@ but the collector stamps messages with arrival time, so it cannot backfill.
   Do NOT merge as-is: ~4h of it is covered by real data in the raw logs.
 
 ## Next steps
-1. Finish and merge the replay PR; image builds via CI.
+1. Review and merge PR #47; CI publishes the 5.1.0 image (amd64 + arm64).
 2. Replay the clean windows (13:24:46–17:25:56Z first) into staging, validate.
 3. Synthetic rows only for the truly lost windows, then validate and merge.
+
+- Strict record ordering, no tolerance: 2M records from both loggers on Nov 29
+  never stepped backwards.
+- Dry runs do not run the overlap guard; only writes do.
 
 ## Gotchas
 - `docker logs --since` takes local time (MST); filter on ISO timestamps instead.
 - No Go on the host: build/test in `golang:1.24-alpine`.
 - QuestDB has no row-level DELETE: merged rows are permanent.
 - Raw-log backlog bursts carry the stall-end timestamp, not the true one.
+- Tests must run in a container (bridge network): a test that falls back to
+  the default QuestDB address would otherwise reach production at localhost:9000.
+- A mutation check is only valid if the mutant compiles; an unused variable
+  makes the build fail and proves nothing.
