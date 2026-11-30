@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"net"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -56,5 +58,41 @@ func TestReplayCommand_RequiresTheDeviceID(t *testing.T) {
 		"--from", "2026-11-29T13:00:00Z", "--to", "2026-11-29T14:00:00Z", "/log"}, nil, &stdout, &stderr)
 	if code != 2 || !strings.Contains(stderr.String(), "device_id") {
 		t.Errorf("code = %d, stderr = %q; want 2 and a message about device_id", code, stderr.String())
+	}
+}
+
+func hostPort(t *testing.T, baseURL string) (string, string) {
+	t.Helper()
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, port, err := net.SplitHostPort(u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return host, port
+}
+
+// --write sends the replay to the QuestDB named on the command line (which
+// overrides the config), into the staging tables given by --table-suffix.
+func TestReplayCommand_WriteTargetsTheGivenQuestDBAndStagingSuffix(t *testing.T) {
+	srv, writes, _ := fakeQuestDB(t, fakeDB{})
+	host, port := hostPort(t, srv.URL)
+	var stdout, stderr bytes.Buffer
+	code := runReplayCommand([]string{
+		"--config", replayConfigFile(t), "--questdb-host", host, "--questdb-port", port,
+		"--from", "2026-11-29T13:00:00Z", "--to", "2026-11-29T14:00:00Z",
+		"--write", "--table-suffix", "_replay", coreVoltageLog(t),
+	}, nil, &stdout, &stderr)
+
+	if code != 0 {
+		t.Fatalf("code = %d, stderr:\n%s", code, stderr.String())
+	}
+	if w := writes(); len(w) != 1 || !strings.HasPrefix(w[0], "panel_core_replay,") {
+		t.Errorf("want the row written to panel_core_replay, got %q", w)
+	}
+	if !strings.Contains(stdout.String(), "written to QuestDB") {
+		t.Errorf("output should say the rows were written:\n%s", stdout.String())
 	}
 }

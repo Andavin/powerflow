@@ -17,6 +17,11 @@ func runReplayCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) 
 	cfgPath := fs.String("config", "/config/config.yml", "collector config: QuestDB address and span.device_id (a missing file means defaults plus SPAN_* env)")
 	from := fs.String("from", "", "start of the window, inclusive (RFC 3339, e.g. 2026-11-29T13:24:46Z)")
 	to := fs.String("to", "", "end of the window, exclusive (RFC 3339)")
+	write := fs.Bool("write", false, "insert into QuestDB (without it, a dry run that writes nothing)")
+	suffix := fs.String("table-suffix", "", "write to staging tables <table><suffix>, cloned from production, instead of production")
+	allowOverlap := fs.Bool("allow-overlap", false, "write even if the target tables already hold rows in the window")
+	qdbHost := fs.String("questdb-host", "", "QuestDB host (overrides the config)")
+	qdbPort := fs.Int("questdb-port", 0, "QuestDB HTTP port (overrides the config)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -46,7 +51,15 @@ func runReplayCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) 
 		return usage("%v", err)
 	}
 
-	opts := replayOptions{From: fromT.UTC(), To: toT.UTC(), Sources: fs.Args()}
+	if *qdbHost != "" {
+		cfg.QuestDB.Host = *qdbHost
+	}
+	if *qdbPort != 0 {
+		cfg.QuestDB.HTTPPort = *qdbPort
+	}
+
+	opts := replayOptions{From: fromT.UTC(), To: toT.UTC(), Sources: fs.Args(),
+		Write: *write, TableSuffix: *suffix, AllowOverlap: *allowOverlap}
 	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	sum, err := replayLogs(cfg, opts, stdin, logger)
 	printReplaySummary(stdout, opts, sum)
@@ -60,7 +73,11 @@ func runReplayCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) 
 // printReplaySummary reports what the replay covered and wrote (or would).
 func printReplaySummary(w io.Writer, opts replayOptions, sum replaySummary) {
 	if opts.Write {
-		fmt.Fprintln(w, "written to QuestDB")
+		target := "production tables"
+		if opts.TableSuffix != "" {
+			target = "staging tables (suffix " + opts.TableSuffix + ")"
+		}
+		fmt.Fprintf(w, "written to QuestDB, %s\n", target)
 	} else {
 		fmt.Fprintln(w, "dry run: nothing was written (add --write to insert)")
 	}
