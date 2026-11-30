@@ -167,6 +167,11 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 	}
 	qw.SetTableSuffix(opts.TableSuffix)
 
+	if opts.Write && opts.TableSuffix != "" {
+		if err := cloneStagingTables(qw, opts.TableSuffix); err != nil {
+			return replaySummary{}, err
+		}
+	}
 	if opts.Write && !opts.AllowOverlap {
 		if err := checkWindowEmpty(qw, cfg.Span.DeviceID, opts); err != nil {
 			return replaySummary{}, err
@@ -221,6 +226,51 @@ func checkWindowEmpty(qw *QuestDBWriter, deviceID string, opts replayOptions) er
 			"staging tables, or allow the overlap explicitly", strings.Join(busy, ", "))
 	}
 	return nil
+}
+
+// cloneStagingTables creates each collector table's staging copy
+// ("<table><suffix>") with the production table's exact schema — column types,
+// partitioning and DEDUP keys — so staged rows merge cleanly and re-running a
+// replay into staging stays idempotent. Existing staging tables are kept.
+func cloneStagingTables(qw *QuestDBWriter, suffix string) error {
+	for _, base := range collectorTables() {
+		ddl, exists, err := qw.showCreateTable(base)
+		if err != nil {
+			return fmt.Errorf("reading the schema of %s: %w", base, err)
+		}
+		if !exists {
+			continue
+		}
+		clone, err := stagingDDL(ddl, base, base+suffix)
+		if err != nil {
+			return err
+		}
+		if err := qw.execHTTP(clone); err != nil {
+			return fmt.Errorf("creating staging table %s: %w", base+suffix, err)
+		}
+	}
+	return nil
+}
+
+var (
+	createTableHead = regexp.MustCompile(`^\s*CREATE TABLE\s+'?([A-Za-z0-9_]+)'?`)
+	walKeyword      = regexp.MustCompile(`\bWAL\b`)
+)
+
+// stagingDDL rewrites SHOW CREATE TABLE output for base into an idempotent
+// CREATE for the staging table. QuestDB leaves WAL out of that output even for
+// WAL tables, and DEDUP requires WAL, so it is stated explicitly.
+func stagingDDL(ddl, base, staging string) (string, error) {
+	m := createTableHead.FindStringSubmatchIndex(ddl)
+	if m == nil || ddl[m[2]:m[3]] != base {
+		return "", fmt.Errorf("unexpected schema for %s: %.80q", base, ddl)
+	}
+	out := "CREATE TABLE IF NOT EXISTS '" + staging + "'" + ddl[m[1]:]
+	out = strings.TrimSuffix(strings.TrimSpace(out), ";")
+	if strings.Contains(out, "DEDUP") && !walKeyword.MatchString(out) {
+		out = strings.Replace(out, "DEDUP", "WAL\nDEDUP", 1)
+	}
+	return out, nil
 }
 
 // questTime formats a time as a QuestDB timestamp literal.

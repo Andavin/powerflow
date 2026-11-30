@@ -359,33 +359,46 @@ func (q *QuestDBWriter) execHTTP(query string) error {
 	return nil
 }
 
-// queryCount runs a single-value count query over HTTP /exec. A table that
-// does not exist yet (e.g. a staging table) counts as empty.
-func (q *QuestDBWriter) queryCount(query string) (int64, error) {
+// querySingle runs a query over HTTP /exec that returns one value. ok is false
+// when the table it reads does not exist (e.g. a staging table not yet made).
+func (q *QuestDBWriter) querySingle(query string, into interface{}) (ok bool, err error) {
 	u := fmt.Sprintf("http://%s:%d/exec?query=%s", q.cfg.Host, q.cfg.HTTPPort, url.QueryEscape(query))
 	resp, err := qdbHTTP.Get(u)
 	if err != nil {
-		return 0, fmt.Errorf("HTTP request: %w", err)
+		return false, fmt.Errorf("HTTP request: %w", err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	var out struct {
-		Dataset [][]int64 `json:"dataset"`
-		Error   string    `json:"error"`
+		Dataset [][]json.RawMessage `json:"dataset"`
+		Error   string              `json:"error"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
-		return 0, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return false, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	if out.Error != "" {
 		if strings.Contains(out.Error, "does not exist") {
-			return 0, nil
+			return false, nil
 		}
-		return 0, fmt.Errorf("%s", out.Error)
+		return false, fmt.Errorf("%s", out.Error)
 	}
 	if len(out.Dataset) != 1 || len(out.Dataset[0]) != 1 {
-		return 0, fmt.Errorf("unexpected result for %q: %s", query, strings.TrimSpace(string(body)))
+		return false, fmt.Errorf("unexpected result for %q: %s", query, strings.TrimSpace(string(body)))
 	}
-	return out.Dataset[0][0], nil
+	return true, json.Unmarshal(out.Dataset[0][0], into)
+}
+
+// queryCount runs a count query. A table that does not exist counts as empty.
+func (q *QuestDBWriter) queryCount(query string) (int64, error) {
+	var n int64
+	_, err := q.querySingle(query, &n)
+	return n, err
+}
+
+// showCreateTable returns a table's DDL, or exists=false if there is no such table.
+func (q *QuestDBWriter) showCreateTable(table string) (ddl string, exists bool, err error) {
+	exists, err = q.querySingle("SHOW CREATE TABLE "+table, &ddl)
+	return ddl, exists, err
 }
 
 // WriteNodeUpdate writes a single node's data to the ILP buffer, routing it to

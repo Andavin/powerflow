@@ -238,7 +238,7 @@ func TestReplayLogs_DryRunCountsRowsAndSendsNothing(t *testing.T) {
 
 // With --write the rows are sent to QuestDB, still stamped with the logged time.
 func TestReplayLogs_WriteSendsRowsAtTheLoggedTime(t *testing.T) {
-	srv, writes := fakeQuestDB(t, nil, nil)
+	srv, writes, _ := fakeQuestDB(t, fakeDB{})
 	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{coreVoltageLog(t)}, Write: true}
 
 	if _, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger()); err != nil {
@@ -275,12 +275,13 @@ func TestReplayLogs_UnreachableQuestDBFailsWithoutTouchingTheSpool(t *testing.T)
 // panel_core.postal_code (STRING into a DOUBLE column) and accepts the rest.
 func postalCodeRejecter(t *testing.T) (*httptest.Server, func() []string) {
 	t.Helper()
-	return fakeQuestDB(t, nil, func(body string) (int, string) {
+	srv, writes, _ := fakeQuestDB(t, fakeDB{onWrite: func(body string) (int, string) {
 		if strings.Contains(body, "postal_code") {
 			return http.StatusBadRequest, castErrorBody
 		}
 		return http.StatusNoContent, ""
-	})
+	}})
+	return srv, writes
 }
 
 // postalCodeLog writes a log whose core node carries a postal code.
@@ -348,9 +349,9 @@ func TestReplayLogs_RePassWorksWhenTheLogComesFromStdin(t *testing.T) {
 // quarantine; the live writer logs it and moves on, which in a replay would
 // silently lose rows. The replay must fail and say what QuestDB said.
 func TestReplayLogs_FailsOnARejectionNotAttributedToAColumn(t *testing.T) {
-	srv, _ := fakeQuestDB(t, nil, func(string) (int, string) {
+	srv, _, _ := fakeQuestDB(t, fakeDB{onWrite: func(string) (int, string) {
 		return http.StatusBadRequest, `{"code":"invalid","message":"table is suspended"}`
-	})
+	}})
 	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{coreVoltageLog(t)}, Write: true}
 
 	_, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger())
@@ -359,23 +360,48 @@ func TestReplayLogs_FailsOnARejectionNotAttributedToAColumn(t *testing.T) {
 	}
 }
 
-// fakeQuestDB answers /exec count queries with existing[table] (0 for any
-// table not listed) and hands each /write body to onWrite, which chooses the
-// response (nil accepts everything). It returns the /write bodies received.
-func fakeQuestDB(t *testing.T, existing map[string]int, onWrite func(body string) (int, string)) (*httptest.Server, func() []string) {
+// fakeDB configures fakeQuestDB.
+type fakeDB struct {
+	existing map[string]int                  // rows already in the window, per table
+	ddl      map[string]string               // SHOW CREATE TABLE result per production table
+	onWrite  func(body string) (int, string) // /write response; nil accepts everything
+}
+
+// fakeQuestDB answers /exec (count queries, SHOW CREATE TABLE, CREATE TABLE)
+// and /write as db describes. It returns the /write bodies and the /exec
+// queries it received.
+func fakeQuestDB(t *testing.T, db fakeDB) (*httptest.Server, func() []string, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
-	var writes []string
+	var writes, execs []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/exec" {
 			q := r.URL.Query().Get("query")
-			n := 0
-			for table, rows := range existing {
-				if strings.Contains(q, " "+table+" ") {
-					n = rows
+			mu.Lock()
+			execs = append(execs, q)
+			mu.Unlock()
+			switch {
+			case strings.HasPrefix(q, "SHOW CREATE TABLE "):
+				name := strings.TrimPrefix(q, "SHOW CREATE TABLE ")
+				ddl, ok := db.ddl[name]
+				if !ok {
+					w.WriteHeader(http.StatusBadRequest)
+					fmt.Fprintf(w, `{"query":%q,"error":"table does not exist [table=%s]","position":18}`, q, name)
+					return
 				}
+				b, _ := json.Marshal(map[string]interface{}{"columns": []map[string]string{{"name": "ddl", "type": "VARCHAR"}}, "dataset": [][]string{{ddl}}, "count": 1})
+				_, _ = w.Write(b)
+			case strings.HasPrefix(q, "CREATE TABLE"):
+				_, _ = w.Write([]byte(`{"ddl":"OK"}`))
+			default:
+				n := 0
+				for table, rows := range db.existing {
+					if strings.Contains(q, " "+table+" ") {
+						n = rows
+					}
+				}
+				fmt.Fprintf(w, `{"columns":[{"name":"count","type":"LONG"}],"dataset":[[%d]],"count":1}`, n)
 			}
-			fmt.Fprintf(w, `{"columns":[{"name":"count","type":"LONG"}],"dataset":[[%d]],"count":1}`, n)
 			return
 		}
 		b, _ := io.ReadAll(r.Body)
@@ -383,25 +409,28 @@ func fakeQuestDB(t *testing.T, existing map[string]int, onWrite func(body string
 		writes = append(writes, string(b))
 		mu.Unlock()
 		status, resp := http.StatusNoContent, ""
-		if onWrite != nil {
-			status, resp = onWrite(string(b))
+		if db.onWrite != nil {
+			status, resp = db.onWrite(string(b))
 		}
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(resp))
 	}))
 	t.Cleanup(srv.Close)
-	return srv, func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]string(nil), writes...)
+	snapshot := func(xs *[]string) func() []string {
+		return func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]string(nil), *xs...)
+		}
 	}
+	return srv, snapshot(&writes), snapshot(&execs)
 }
 
 // Rows already in the window would be duplicated at slightly different
 // timestamps (the logger's receive time, not the collector's), so writing over
 // them is refused by default, naming the tables and how many rows they hold.
 func TestReplayLogs_RefusesToWriteOverAWindowThatAlreadyHasRows(t *testing.T) {
-	srv, writes := fakeQuestDB(t, map[string]int{"panel_core": 3}, nil)
+	srv, writes, _ := fakeQuestDB(t, fakeDB{existing: map[string]int{"panel_core": 3}})
 	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{coreVoltageLog(t)}, Write: true}
 
 	_, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger())
@@ -416,7 +445,7 @@ func TestReplayLogs_RefusesToWriteOverAWindowThatAlreadyHasRows(t *testing.T) {
 // AllowOverlap is the explicit escape hatch: the replay writes even though the
 // window already holds rows.
 func TestReplayLogs_AllowOverlapWritesDespiteExistingRows(t *testing.T) {
-	srv, writes := fakeQuestDB(t, map[string]int{"panel_core": 3}, nil)
+	srv, writes, _ := fakeQuestDB(t, fakeDB{existing: map[string]int{"panel_core": 3}})
 	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{coreVoltageLog(t)}, Write: true, AllowOverlap: true}
 
 	if _, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger()); err != nil {
@@ -431,7 +460,7 @@ func TestReplayLogs_AllowOverlapWritesDespiteExistingRows(t *testing.T) {
 // checks those tables, so production data in the window doesn't block a
 // replay into staging.
 func TestReplayLogs_TableSuffixWritesToAndGuardsTheStagingTables(t *testing.T) {
-	srv, writes := fakeQuestDB(t, map[string]int{"panel_core": 3}, nil) // production has rows
+	srv, writes, _ := fakeQuestDB(t, fakeDB{existing: map[string]int{"panel_core": 3}}) // production has rows
 	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{coreVoltageLog(t)}, Write: true, TableSuffix: "_replay"}
 
 	if _, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger()); err != nil {
@@ -439,5 +468,36 @@ func TestReplayLogs_TableSuffixWritesToAndGuardsTheStagingTables(t *testing.T) {
 	}
 	if w := writes(); len(w) != 1 || !strings.HasPrefix(w[0], "panel_core_replay,") {
 		t.Errorf("want the row written to panel_core_replay, got %q", w)
+	}
+}
+
+// Staging tables are clones of the production schema (column types,
+// partitioning, DEDUP keys) so staged rows merge cleanly and re-running a
+// replay into them stays idempotent. QuestDB omits WAL from SHOW CREATE TABLE
+// output, so the clone states it explicitly (DEDUP requires it).
+func TestReplayLogs_ClonesTheProductionSchemaForStagingTables(t *testing.T) {
+	prod := "CREATE TABLE 'panel_core' ( \n\tdevice_id SYMBOL,\n\tts TIMESTAMP,\n\ttime_to_priority_shed LONG\n) timestamp(ts) PARTITION BY DAY\nDEDUP UPSERT KEYS(device_id,ts);"
+	srv, _, execs := fakeQuestDB(t, fakeDB{ddl: map[string]string{"panel_core": prod}})
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{coreVoltageLog(t)}, Write: true, TableSuffix: "_replay"}
+
+	if _, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger()); err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+	var clone string
+	for _, q := range execs() {
+		if strings.HasPrefix(q, "CREATE TABLE IF NOT EXISTS 'panel_core_replay'") {
+			clone = q
+		}
+	}
+	if clone == "" {
+		t.Fatalf("no staging clone created; /exec saw:\n%s", strings.Join(execs(), "\n"))
+	}
+	for _, want := range []string{"time_to_priority_shed LONG", "PARTITION BY DAY", "WAL", "DEDUP UPSERT KEYS(device_id,ts)"} {
+		if !strings.Contains(clone, want) {
+			t.Errorf("clone is missing %q:\n%s", want, clone)
+		}
+	}
+	if strings.HasSuffix(clone, ";") {
+		t.Errorf("clone should not carry a trailing semicolon:\n%s", clone)
 	}
 }
