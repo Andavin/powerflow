@@ -150,3 +150,19 @@ func TestReplayer_HonorsStrictSchemaLikeTheLiveCollector(t *testing.T) {
 		t.Errorf("strict schema should keep voltage and drop the undeclared property:\n%s", out)
 	}
 }
+
+// With a table suffix, every row goes to the suffixed (staging) table, so a
+// replay can be validated before anything reaches the production tables.
+func TestQuestDBWriter_TableSuffixRenamesEveryTargetTable(t *testing.T) {
+	qw := testWriter(t, "http://127.0.0.1:1", nil)
+	qw.SetTableSuffix("_replay")
+	ts := at("13:00:00")
+
+	qw.WriteNodeUpdate("c1", map[string]interface{}{"active-power": 5.0}, ts, true, "circuit")
+	qw.WriteEnergyDeltas([]EnergyDelta{{NodeID: "c1", NodeType: "circuit", Name: "Fridge", ExportedWh: 1, PeriodMs: 5000, Timestamp: ts}})
+
+	lines := strings.Split(strings.TrimSpace(qw.buf.String()), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "circuits_replay,") || !strings.HasPrefix(lines[1], "power_usage_replay,") {
+		t.Errorf("rows not sent to suffixed tables:\n%s", qw.buf.String())
+	}
+}

@@ -218,6 +218,26 @@ type QuestDBWriter struct {
 	// spool retains batches that failed to send (QuestDB unreachable) so a
 	// transient outage doesn't lose data — replayed on the next successful flush.
 	spool *retrySpool
+
+	// tableSuffix, when set, is appended to every table written to (replay's
+	// staging tables). Health, quarantine and pins stay keyed by base name.
+	tableSuffix string
+}
+
+// SetTableSuffix sends every row to "<table><suffix>" instead of "<table>".
+func (q *QuestDBWriter) SetTableSuffix(suffix string) {
+	q.tableSuffix = suffix
+}
+
+// emit appends a built line for table to the buffer, renamed to the suffixed
+// table when one is set. Table names are plain identifiers, so the line starts
+// with the name verbatim.
+func (q *QuestDBWriter) emit(table, line string) {
+	if q.tableSuffix != "" {
+		line = table + q.tableSuffix + line[len(table):]
+	}
+	q.buf.WriteString(line)
+	q.pending[table] = true
 }
 
 // tableHealth tracks per-table write outcomes for the freshness watchdog and
@@ -579,8 +599,7 @@ func buildEnergyDeltaLine(deviceID string, d *EnergyDelta, ts time.Time) string 
 func (q *QuestDBWriter) writeRow(table string, extraSymbols map[string]string, props map[string]interface{}, ts time.Time) {
 	props = q.dropQuarantined(table, props)
 	if s := buildRowLine(table, q.deviceID, extraSymbols, props, ts); s != "" {
-		q.buf.WriteString(s)
-		q.pending[table] = true
+		q.emit(table, s)
 	}
 }
 
@@ -591,15 +610,13 @@ func (q *QuestDBWriter) writeUnknownNode(nodeID string, props map[string]interfa
 		return
 	}
 	if s != "" {
-		q.buf.WriteString(s)
-		q.pending["unknown_topics"] = true
+		q.emit("unknown_topics", s)
 	}
 }
 
 func (q *QuestDBWriter) writeEnergyDelta(d *EnergyDelta, ts time.Time) {
 	if s := buildEnergyDeltaLine(q.deviceID, d, ts); s != "" {
-		q.buf.WriteString(s)
-		q.pending["power_usage"] = true
+		q.emit("power_usage", s)
 	}
 }
 
