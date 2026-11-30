@@ -199,9 +199,12 @@ func (c *Collector) handleChildDeviceTopic(topic string, payload []byte) {
 // OnMessage is the Paho MessageHandler. It's exported so it can be passed
 // to createMQTTClient as the client's default publish handler.
 func (c *Collector) OnMessage(_ mqtt.Client, msg mqtt.Message) {
-	topic := msg.Topic()
-	payload := msg.Payload()
+	c.Handle(msg.Topic(), msg.Payload())
+}
 
+// Handle routes one message by topic and payload. It is the broker-free entry
+// point: OnMessage delegates here, and replay feeds logged messages through it.
+func (c *Collector) Handle(topic string, payload []byte) {
 	tr := parseTopic(c.topicBase, topic)
 
 	if tr.NoPrefix || tr.Ignored || tr.NoSlash {

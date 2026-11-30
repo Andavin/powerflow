@@ -295,3 +295,20 @@ func TestCollectorOnMessage_RoutesPanelPropertyIntoStateAndNotifies(t *testing.T
 		t.Errorf("updates = %+v, want a ready update for core", updates)
 	}
 }
+
+// Handle is the broker-free entry point (used by replay): a topic and payload
+// go through exactly the same routing as a live MQTT message.
+func TestCollectorHandle_RoutesLikeOnMessageWithoutMQTTTypes(t *testing.T) {
+	state := NewState("dev-1", testLogger(), time.Hour)
+	c := NewCollector(state, SpanConfig{TopicPrefix: "ebus/5", DeviceID: "dev-1"}, testLogger(), nil)
+	desc := mustMarshal(t, DeviceDescription{Nodes: map[string]NodeSchema{
+		"core": {Properties: map[string]PropertySchema{"voltage": {Datatype: "float"}}},
+	}})
+
+	c.Handle("ebus/5/dev-1/$description", desc)
+	c.Handle("ebus/5/dev-1/core/voltage", []byte("120.5"))
+
+	if v := state.NodeValues("core")["voltage"]; v != 120.5 {
+		t.Errorf("core voltage = %v, want 120.5", v)
+	}
+}
