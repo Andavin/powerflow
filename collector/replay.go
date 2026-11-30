@@ -12,9 +12,11 @@ import (
 // message's logged time, so the rows it produces are the rows a running
 // collector would have written at that moment. It never touches MQTT.
 type replayer struct {
-	from, to   time.Time
-	flushEvery time.Duration
-	logger     *slog.Logger
+	from, to     time.Time
+	flushEvery   time.Duration
+	strictSchema bool            // span.strict_schema, as the live collector applies it
+	pins         map[string]bool // pinned columns strict schema always keeps
+	logger       *slog.Logger
 
 	state     *State
 	collector *Collector
@@ -32,6 +34,7 @@ type replayer struct {
 
 func newReplayer(span SpanConfig, qdb *QuestDBWriter, from, to time.Time, flushEvery time.Duration, logger *slog.Logger) *replayer {
 	r := &replayer{from: from, to: to, flushEvery: flushEvery, logger: logger, qdb: qdb,
+		strictSchema: span.StrictSchema, pins: allPinnedColumns(),
 		nextFlush: from.Add(flushEvery)}
 	r.state = NewState(span.DeviceID, logger, span.parsedReadinessGrace)
 	r.state.SetClock(r.now)
@@ -106,7 +109,7 @@ func (r *replayer) cycle() {
 	if len(r.pending) == 0 {
 		return
 	}
-	bufferBatch(r.pending, r.qdb, r.energy, r.state, false, allPinnedColumns(), r.logger)
+	bufferBatch(r.pending, r.qdb, r.energy, r.state, r.strictSchema, r.pins, r.logger)
 	r.pending = r.pending[:0]
 }
 

@@ -131,3 +131,22 @@ func TestReplayer_RunsFlushCyclesInLoggedTimeForEnergyDeltas(t *testing.T) {
 		t.Errorf("want period=5000 stamped 13:00:06, got:\n%s", usage[0])
 	}
 }
+
+// Replayed rows hold the same columns a live collector with the same config
+// would write: with span.strict_schema on, undeclared properties are dropped.
+func TestReplayer_HonorsStrictSchemaLikeTheLiveCollector(t *testing.T) {
+	qw := testWriter(t, "http://127.0.0.1:1", nil)
+	span := testSpan
+	span.StrictSchema = true
+	r := newReplayer(span, qw, replayFrom, replayTo, 5*time.Second, testLogger())
+
+	feed(t, r,
+		logRecord{TS: at("13:00:00"), Topic: "ebus/5/dev-1/$description", Payload: coreDescription(t)},
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/mystery", Payload: []byte("9")},
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+	)
+
+	if out := qw.buf.String(); strings.Contains(out, "mystery") || !strings.Contains(out, "voltage=") {
+		t.Errorf("strict schema should keep voltage and drop the undeclared property:\n%s", out)
+	}
+}
