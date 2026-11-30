@@ -18,6 +18,15 @@ but the collector stamps messages with arrival time, so it cannot backfill.
     423,941 messages replayed for 13:24:46–17:25:56Z; Heat Pump energy equals
     the raw counter delta (4,818.3 Wh); overlap guard and DEDUP idempotency hold
   - Collector bumped to 5.1.0 (image tag comes from `const version`)
+  - Fidelity vs live collector (wifi logger, 18:00-19:00Z Nov 29): identical row counts,
+    100% of message bursts end in identical state, energy totals equal to 0.0000 Wh.
+    Intermediate in-burst rows differ because the live collector handles MQTT messages
+    concurrently (SetOrderMatters(false)) and can apply simultaneous messages out of order.
+- Follow-ups found during testing:
+  - Mid-stream windows only prime $description, so static properties (circuit names,
+    breaker ratings) stay null until republished; start windows at a logger reconnect or
+    prime all non-energy properties.
+  - Summary says "production tables" for unsuffixed tables; should say "base tables".
 
 ## Key decisions
 - Subcommand of the existing binary (all code is `package main`), so it ships in
