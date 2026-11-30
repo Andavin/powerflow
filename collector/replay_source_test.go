@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -40,5 +42,42 @@ func TestParseLogLine_DecodesBase64Payload(t *testing.T) {
 func TestParseLogLine_RejectsRecordWithoutTopic(t *testing.T) {
 	if _, err := parseLogLine([]byte(`{"ts":"2026-11-29T13:24:47Z","payload":"x"}`)); err == nil {
 		t.Fatal("expected an error for a record with no topic")
+	}
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func readTopics(t *testing.T, r *logReader, sources ...string) []string {
+	t.Helper()
+	var topics []string
+	if err := r.each(sources, func(rec logRecord) error {
+		topics = append(topics, rec.Topic)
+		return nil
+	}); err != nil {
+		t.Fatalf("each: %v", err)
+	}
+	return topics
+}
+
+// A log file is read in order; a malformed line (e.g. one torn by a crash) is
+// counted and skipped rather than aborting the replay.
+func TestLogReader_ReadsFileInOrderSkippingMalformedLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeTestFile(t, path, `{"ts":"2026-11-29T13:00:00Z","topic":"a","payload":"1"}
+not json
+{"ts":"2026-11-29T13:00:01Z","topic":"b","payload":"2"}
+`)
+	var r logReader
+	got := readTopics(t, &r, path)
+	if len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Errorf("topics = %v, want [a b]", got)
+	}
+	if r.Malformed != 1 {
+		t.Errorf("Malformed = %d, want 1", r.Malformed)
 	}
 }

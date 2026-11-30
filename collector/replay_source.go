@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
 	"time"
 )
 
@@ -46,4 +50,59 @@ func parseLogLine(line []byte) (logRecord, error) {
 		}
 	}
 	return logRecord{TS: ts.UTC(), Topic: raw.Topic, Payload: payload}, nil
+}
+
+// maxLogLine bounds one raw-log line. $description payloads run to tens of KB;
+// this leaves ample headroom without letting a corrupt file exhaust memory.
+const maxLogLine = 16 << 20
+
+// logReader streams records from raw-log sources in order, counting lines it
+// had to skip.
+type logReader struct {
+	Lines     int // non-blank lines read
+	Malformed int // lines that were not valid records (skipped)
+}
+
+// each calls fn for every record in sources, in order. It stops at the first
+// error fn returns.
+func (r *logReader) each(sources []string, fn func(logRecord) error) error {
+	for _, src := range sources {
+		if err := r.readFile(src, fn); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *logReader) readFile(path string, fn func(logRecord) error) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return r.readStream(f, path, fn)
+}
+
+func (r *logReader) readStream(in io.Reader, name string, fn func(logRecord) error) error {
+	sc := bufio.NewScanner(in)
+	sc.Buffer(make([]byte, 64*1024), maxLogLine)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		r.Lines++
+		rec, err := parseLogLine(line)
+		if err != nil {
+			r.Malformed++
+			continue
+		}
+		if err := fn(rec); err != nil {
+			return err
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return fmt.Errorf("read %s: %w", name, err)
+	}
+	return nil
 }
