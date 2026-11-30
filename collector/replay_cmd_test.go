@@ -96,3 +96,15 @@ func TestReplayCommand_WriteTargetsTheGivenQuestDBAndStagingSuffix(t *testing.T)
 		t.Errorf("output should say the rows were written:\n%s", stdout.String())
 	}
 }
+
+// The suffix is spliced into SQL (count queries, CREATE TABLE), so anything
+// but letters, digits and underscores is refused before any query runs.
+func TestReplayCommand_RejectsATableSuffixThatIsNotAnIdentifier(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := runReplayCommand([]string{"--config", replayConfigFile(t),
+		"--from", "2026-11-29T13:00:00Z", "--to", "2026-11-29T14:00:00Z",
+		"--write", "--table-suffix", "_x; DROP TABLE circuits", "/log"}, nil, &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "--table-suffix") {
+		t.Errorf("code = %d, stderr = %q; want 2 and a message about --table-suffix", code, stderr.String())
+	}
+}

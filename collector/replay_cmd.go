@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"regexp"
 	"sort"
 	"time"
 )
+
+var tableSuffixPattern = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 
 // runReplayCommand implements `span-collector replay`. Exit codes: 0 ok,
 // 1 the replay failed, 2 bad usage.
@@ -42,6 +45,9 @@ func runReplayCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) 
 	}
 	if !toT.After(fromT) {
 		return usage("--to must be after --from")
+	}
+	if *suffix != "" && !tableSuffixPattern.MatchString(*suffix) {
+		return usage("--table-suffix may only contain letters, digits and underscores (it becomes part of table names)")
 	}
 	if fs.NArg() == 0 {
 		return usage("give at least one log directory, file, or - for stdin")
