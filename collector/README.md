@@ -134,6 +134,69 @@ Configuration is the shared `config/config.yml` and the panel `ca.pem`, mounted
 into `/config` (see the root README's Deploy section). To run just the binary
 outside Docker, point `-config` at a local file: `go run . -config ./config.yml`.
 
+## Replaying raw MQTT logs
+
+`span-collector replay` loads raw MQTT logs written by [`mqttlog`](../mqttlog)
+back into QuestDB **at the time each message was originally received**. It is
+the recovery path for when the collector was down but a logger kept recording,
+whether on this host or on another machine such as a Pi. The messages go through
+the collector's own parsing, state and energy code with the clock set to each
+record's timestamp, so the rows are the ones the collector would have written.
+
+It is a separate, short-lived process and leaves a running collector alone: no
+MQTT connection, no health server, no watchdog, and no retry spool.
+
+**Input** is the mqttlog format: JSON Lines, one message per line, stamped with
+the logger's receive time (`"enc":"base64"` marks a payload that isn't UTF-8):
+
+```json
+{"ts":"2026-11-29T13:24:47.123456Z","topic":"ebus/5/<panel>/core/voltage","payload":"120.5"}
+```
+
+A source can be a directory of hour files (`YYYY-MM-DDTHH.ndjson`, optionally
+`.gz`), individual files, or `-` for stdin. Records must be in time order, so
+give one logger's files per run.
+
+```bash
+# Dry run (the default): coverage, plus the rows it would write per table
+docker compose run --rm --no-deps -v /path/to/logs:/log:ro powerflow-collector \
+  replay --from 2026-11-29T13:24:46Z --to 2026-11-29T17:25:56Z /log
+
+# Write into staging tables, validate, then merge
+docker compose run --rm --no-deps -v /path/to/logs:/log:ro powerflow-collector \
+  replay --write --table-suffix _replay \
+  --from 2026-11-29T13:24:46Z --to 2026-11-29T17:25:56Z /log
+
+# Logs that live on another machine
+ssh pi 'cat /log/2026-11-29T1[3-7].ndjson' | docker compose run --rm --no-deps -T powerflow-collector \
+  replay --from 2026-11-29T13:24:46Z --to 2026-11-29T17:25:56Z -
+```
+
+| Flag | Meaning |
+|---|---|
+| `--from`, `--to` | Required. The window `[from, to)` in RFC 3339 |
+| `--write` | Insert. Without it nothing is written |
+| `--table-suffix _x` | Write to staging tables `<table>_x`, cloned from the production schema |
+| `--allow-overlap` | Write even if the target tables already hold rows in the window |
+| `--config`, `--questdb-host`, `--questdb-port` | Where QuestDB is and which panel (`span.device_id`) the logs belong to |
+
+What it guards against:
+
+- **Double counting.** It refuses to write into a window that already holds
+  rows, and names the tables. Replayed rows carry the logger's receive time, not
+  the collector's, so they would sit beside existing rows rather than replace them.
+- **Missing schema.** A window that starts mid-stream is primed with the latest
+  `$description` from before `--from`.
+- **Rejected columns.** If QuestDB rejects a column, the window is replayed again
+  without it (DEDUP makes re-sending idempotent). A rejection QuestDB doesn't pin
+  on a column fails the run.
+- **Stalls.** The summary's largest gap shows where the logger itself stalled.
+  After a stall, the logger's backlog arrives stamped with the time the stall
+  ended, so choose windows where the logger was healthy.
+
+QuestDB has no row-level delete, so validate a staging replay before merging it
+(for example `INSERT INTO power_usage SELECT * FROM power_usage_replay`).
+
 ## Development
 
 ```bash

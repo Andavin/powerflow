@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -120,5 +121,19 @@ func TestBufferBatch_BuffersRowsAndDeltasWithoutSending(t *testing.T) {
 	}
 	if !strings.Contains(qw.buf.String(), "panel_lugs,") || !strings.Contains(qw.buf.String(), "power_usage,") {
 		t.Errorf("buffer missing rows:\n%s", qw.buf.String())
+	}
+}
+
+// "span-collector replay ..." routes to the replay command; anything else is
+// left for the collector's own flags, so normal startup is unchanged.
+func TestRunSubcommand_RoutesReplayAndLeavesCollectorFlagsAlone(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code, ok := runSubcommand([]string{"replay"}, nil, &out, &errb); !ok || code != 2 {
+		t.Errorf("replay: ok = %v, code = %d; want it handled, exiting 2 for the missing window", ok, code)
+	}
+	for _, args := range [][]string{nil, {"-config", "/config/config.yml"}, {"-version"}} {
+		if _, ok := runSubcommand(args, nil, &out, &errb); ok {
+			t.Errorf("%q must be left to the collector's flags", args)
+		}
 	}
 }

@@ -41,6 +41,11 @@ type pendingWrite struct {
 }
 
 func main() {
+	// Subcommands (`span-collector replay ...`) run instead of the collector.
+	if code, ok := runSubcommand(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); ok {
+		os.Exit(code)
+	}
+
 	cfgPath := flag.String("config", "/config/config.yml", "path to YAML config file (optional; SPAN_* env vars override it)")
 	showVer := flag.Bool("version", false, "print version and exit")
 	initCfg := flag.Bool("init", false, "write a starter config file to -config and exit")

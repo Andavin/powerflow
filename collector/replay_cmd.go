@@ -10,6 +10,15 @@ import (
 	"time"
 )
 
+// runSubcommand runs a named subcommand (currently only "replay"). ok is false
+// when args don't start with one, leaving them to the collector's own flags.
+func runSubcommand(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int, ok bool) {
+	if len(args) == 0 || args[0] != "replay" {
+		return 0, false
+	}
+	return runReplayCommand(args[1:], stdin, stdout, stderr), true
+}
+
 var tableSuffixPattern = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 
 // runReplayCommand implements `span-collector replay`. Exit codes: 0 ok,
