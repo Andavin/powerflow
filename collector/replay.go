@@ -36,7 +36,7 @@ type replayer struct {
 	primed  map[string][]byte // latest pre-window $description per topic
 	started bool              // first in-window message seen (primes applied)
 
-	cov replaySummary // coverage of the window (InWindow, First, Last, LargestGap*)
+	cov coverage // what of the window was actually replayed
 }
 
 func newReplayer(span SpanConfig, qdb *QuestDBWriter, from, to time.Time, flushEvery time.Duration, logger *slog.Logger) *replayer {
@@ -146,15 +146,19 @@ type replayOptions struct {
 	AllowOverlap bool
 }
 
+// coverage describes what of the window was actually replayed.
+type coverage struct {
+	InWindow     int           // records inside [From, To), i.e. replayed
+	First, Last  time.Time     // first and last replayed record
+	LargestGap   time.Duration // longest silence between consecutive replayed records
+	LargestGapAt time.Time     // when that silence began
+}
+
 // replaySummary reports what a replay did (or, in a dry run, would do).
 type replaySummary struct {
 	Messages  int // valid records read from the sources (all, not just the window)
 	Malformed int // lines skipped because they were not valid records
-	InWindow  int // records inside [From, To), i.e. actually replayed
-
-	First, Last  time.Time     // first and last replayed record
-	LargestGap   time.Duration // longest silence between consecutive replayed records
-	LargestGapAt time.Time     // when that silence began
+	coverage
 
 	Rows   map[string]int // rows per table, from the final pass
 	Passes int            // >1 when QuestDB rejected columns and the window was re-sent
@@ -372,8 +376,7 @@ func replayPass(cfg *Config, opts replayOptions, stdin io.Reader, qw *QuestDBWri
 	}
 	r.finish()
 	sum.Messages, sum.Malformed = reader.Lines-reader.Malformed, reader.Malformed
-	sum.InWindow, sum.First, sum.Last = r.cov.InWindow, r.cov.First, r.cov.Last
-	sum.LargestGap, sum.LargestGapAt = r.cov.LargestGap, r.cov.LargestGapAt
+	sum.coverage = r.cov
 	return drain()
 }
 
