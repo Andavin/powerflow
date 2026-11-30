@@ -45,3 +45,16 @@ func TestReplayCommand_DryRunPrintsCoverageAndRows(t *testing.T) {
 		}
 	}
 }
+
+// Without the panel's device id, panel topics don't match the topic base and
+// fall through as unknown devices; the command refuses rather than misroute.
+func TestReplayCommand_RequiresTheDeviceID(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "config.yml")
+	writeTestFile(t, cfg, "span:\n  topic_prefix: ebus/5\n")
+	var stdout, stderr bytes.Buffer
+	code := runReplayCommand([]string{"--config", cfg,
+		"--from", "2026-11-29T13:00:00Z", "--to", "2026-11-29T14:00:00Z", "/log"}, nil, &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "device_id") {
+		t.Errorf("code = %d, stderr = %q; want 2 and a message about device_id", code, stderr.String())
+	}
+}
