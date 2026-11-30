@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -127,6 +128,11 @@ type replayOptions struct {
 	From, To time.Time // window [From, To)
 	Sources  []string  // log directories, files, or "-" for stdin
 	Write    bool      // send to QuestDB; false is a dry run
+
+	// AllowOverlap writes even if the target tables already hold rows in the
+	// window. Off by default: those rows would be duplicated at slightly
+	// different timestamps.
+	AllowOverlap bool
 }
 
 // replaySummary reports what a replay did (or, in a dry run, would do).
@@ -156,6 +162,12 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 		return replaySummary{}, err
 	}
 
+	if opts.Write && !opts.AllowOverlap {
+		if err := checkWindowEmpty(qw, cfg.Span.DeviceID, opts); err != nil {
+			return replaySummary{}, err
+		}
+	}
+
 	// stdin can only be read once, but a re-pass reads the sources again.
 	if opts.Write {
 		sources, cleanup, err := copyStdinSource(opts.Sources, stdin)
@@ -179,6 +191,48 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 		}
 		logger.Warn("QuestDB rejected columns; replaying the window again without them", "pass", sum.Passes)
 	}
+}
+
+// checkWindowEmpty refuses a write into a window where any collector table
+// already holds rows for this device. Replayed rows carry the logger's receive
+// time, not the collector's, so they would duplicate rather than replace them.
+func checkWindowEmpty(qw *QuestDBWriter, deviceID string, opts replayOptions) error {
+	var busy []string
+	for _, table := range collectorTables() {
+		n, err := qw.queryCount(fmt.Sprintf(
+			"SELECT count() FROM %s WHERE device_id = '%s' AND ts >= '%s' AND ts < '%s'",
+			table, strings.ReplaceAll(deviceID, "'", "''"), questTime(opts.From), questTime(opts.To)))
+		if err != nil {
+			return fmt.Errorf("checking %s for rows already in the window: %w", table, err)
+		}
+		if n > 0 {
+			busy = append(busy, fmt.Sprintf("%s (%d rows)", table, n))
+		}
+	}
+	if len(busy) > 0 {
+		return fmt.Errorf("the window already holds data in %s; replaying over it would duplicate "+
+			"readings at slightly different timestamps. Choose a window with no data, write to "+
+			"staging tables, or allow the overlap explicitly", strings.Join(busy, ", "))
+	}
+	return nil
+}
+
+// questTime formats a time as a QuestDB timestamp literal.
+func questTime(t time.Time) string {
+	return t.UTC().Format("2006-01-02T15:04:05.000000Z")
+}
+
+var ddlTableName = regexp.MustCompile(`CREATE TABLE IF NOT EXISTS (\w+)`)
+
+// collectorTables lists every table the collector writes, from its DDL.
+func collectorTables() []string {
+	var tables []string
+	for _, ddl := range tableDDL {
+		if m := ddlTableName.FindStringSubmatch(ddl); m != nil {
+			tables = append(tables, m[1])
+		}
+	}
+	return tables
 }
 
 // copyStdinSource copies stdin to a temporary file (in $TMPDIR) when "-" is

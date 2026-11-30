@@ -238,13 +238,13 @@ func TestReplayLogs_DryRunCountsRowsAndSendsNothing(t *testing.T) {
 
 // With --write the rows are sent to QuestDB, still stamped with the logged time.
 func TestReplayLogs_WriteSendsRowsAtTheLoggedTime(t *testing.T) {
-	srv, sent := captureServer(t)
+	srv, writes := fakeQuestDB(t, nil, nil)
 	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{coreVoltageLog(t)}, Write: true}
 
 	if _, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger()); err != nil {
 		t.Fatalf("replayLogs: %v", err)
 	}
-	body := sent()
+	body := strings.Join(writes(), "")
 	if !strings.HasPrefix(body, "panel_core,") || !strings.HasSuffix(body, fmt.Sprintf(" %d\n", at("13:00:01").UnixNano())) {
 		t.Errorf("want the panel_core row sent at 13:00:01, got:\n%s", body)
 	}
@@ -271,30 +271,16 @@ func TestReplayLogs_UnreachableQuestDBFailsWithoutTouchingTheSpool(t *testing.T)
 	}
 }
 
-// postalCodeRejecter is a fake QuestDB that rejects any request carrying
+// postalCodeRejecter is a fake QuestDB that rejects any write carrying
 // panel_core.postal_code (STRING into a DOUBLE column) and accepts the rest.
 func postalCodeRejecter(t *testing.T) (*httptest.Server, func() []string) {
 	t.Helper()
-	var mu sync.Mutex
-	var bodies []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		mu.Lock()
-		bodies = append(bodies, string(b))
-		mu.Unlock()
-		if strings.Contains(string(b), "postal_code") {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(castErrorBody))
-			return
+	return fakeQuestDB(t, nil, func(body string) (int, string) {
+		if strings.Contains(body, "postal_code") {
+			return http.StatusBadRequest, castErrorBody
 		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	t.Cleanup(srv.Close)
-	return srv, func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]string(nil), bodies...)
-	}
+		return http.StatusNoContent, ""
+	})
 }
 
 // postalCodeLog writes a log whose core node carries a postal code.
@@ -362,16 +348,67 @@ func TestReplayLogs_RePassWorksWhenTheLogComesFromStdin(t *testing.T) {
 // quarantine; the live writer logs it and moves on, which in a replay would
 // silently lose rows. The replay must fail and say what QuestDB said.
 func TestReplayLogs_FailsOnARejectionNotAttributedToAColumn(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"code":"invalid","message":"table is suspended"}`))
-	}))
-	defer srv.Close()
+	srv, _ := fakeQuestDB(t, nil, func(string) (int, string) {
+		return http.StatusBadRequest, `{"code":"invalid","message":"table is suspended"}`
+	})
 	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{coreVoltageLog(t)}, Write: true}
 
 	_, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger())
 	if err == nil || !strings.Contains(err.Error(), "table is suspended") {
 		t.Fatalf("err = %v, want a failure carrying QuestDB's message", err)
+	}
+}
+
+// fakeQuestDB answers /exec count queries with existing[table] (0 for any
+// table not listed) and hands each /write body to onWrite, which chooses the
+// response (nil accepts everything). It returns the /write bodies received.
+func fakeQuestDB(t *testing.T, existing map[string]int, onWrite func(body string) (int, string)) (*httptest.Server, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var writes []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/exec" {
+			q := r.URL.Query().Get("query")
+			n := 0
+			for table, rows := range existing {
+				if strings.Contains(q, " "+table+" ") {
+					n = rows
+				}
+			}
+			fmt.Fprintf(w, `{"columns":[{"name":"count","type":"LONG"}],"dataset":[[%d]],"count":1}`, n)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		writes = append(writes, string(b))
+		mu.Unlock()
+		status, resp := http.StatusNoContent, ""
+		if onWrite != nil {
+			status, resp = onWrite(string(b))
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(resp))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), writes...)
+	}
+}
+
+// Rows already in the window would be duplicated at slightly different
+// timestamps (the logger's receive time, not the collector's), so writing over
+// them is refused by default, naming the tables and how many rows they hold.
+func TestReplayLogs_RefusesToWriteOverAWindowThatAlreadyHasRows(t *testing.T) {
+	srv, writes := fakeQuestDB(t, map[string]int{"panel_core": 3}, nil)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{coreVoltageLog(t)}, Write: true}
+
+	_, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger())
+	if err == nil || !strings.Contains(err.Error(), "panel_core (3 rows)") {
+		t.Fatalf("err = %v, want a refusal naming panel_core (3 rows)", err)
+	}
+	if w := writes(); len(w) != 0 {
+		t.Errorf("nothing should be written, got %d requests", len(w))
 	}
 }

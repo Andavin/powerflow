@@ -359,6 +359,35 @@ func (q *QuestDBWriter) execHTTP(query string) error {
 	return nil
 }
 
+// queryCount runs a single-value count query over HTTP /exec. A table that
+// does not exist yet (e.g. a staging table) counts as empty.
+func (q *QuestDBWriter) queryCount(query string) (int64, error) {
+	u := fmt.Sprintf("http://%s:%d/exec?query=%s", q.cfg.Host, q.cfg.HTTPPort, url.QueryEscape(query))
+	resp, err := qdbHTTP.Get(u)
+	if err != nil {
+		return 0, fmt.Errorf("HTTP request: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var out struct {
+		Dataset [][]int64 `json:"dataset"`
+		Error   string    `json:"error"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return 0, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if out.Error != "" {
+		if strings.Contains(out.Error, "does not exist") {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("%s", out.Error)
+	}
+	if len(out.Dataset) != 1 || len(out.Dataset[0]) != 1 {
+		return 0, fmt.Errorf("unexpected result for %q: %s", query, strings.TrimSpace(string(body)))
+	}
+	return out.Dataset[0][0], nil
+}
+
 // WriteNodeUpdate writes a single node's data to the ILP buffer, routing it to
 // the correct table.
 //
