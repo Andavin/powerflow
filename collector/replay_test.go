@@ -1,0 +1,61 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+var (
+	replayFrom = time.Date(2026, 11, 29, 13, 0, 0, 0, time.UTC)
+	replayTo   = time.Date(2026, 11, 29, 14, 0, 0, 0, time.UTC)
+	testSpan   = SpanConfig{TopicPrefix: "ebus/5", DeviceID: "dev-1"}
+)
+
+func at(hms string) time.Time {
+	t, err := time.Parse(time.RFC3339Nano, "2026-11-29T"+hms+"Z")
+	if err != nil {
+		panic(err)
+	}
+	return t
+}
+
+// coreDescription is a panel $description whose only node is core/voltage, so
+// core becomes ready as soon as one voltage reading arrives.
+func coreDescription(t *testing.T) []byte {
+	return mustMarshal(t, DeviceDescription{Nodes: map[string]NodeSchema{
+		"core": {Properties: map[string]PropertySchema{"voltage": {Datatype: "float"}}},
+	}})
+}
+
+func feed(t *testing.T, r *replayer, recs ...logRecord) {
+	t.Helper()
+	for _, rec := range recs {
+		if err := r.handle(rec); err != nil {
+			t.Fatalf("handle %s: %v", rec.Topic, err)
+		}
+	}
+	r.finish()
+}
+
+// The core promise: a replayed message produces the collector's row at the
+// logged time (to the nanosecond), never at the wall-clock time of the replay.
+func TestReplayer_WritesRowsAtTheLoggedTime(t *testing.T) {
+	qw := testWriter(t, "http://127.0.0.1:1", nil) // never contacted: nothing is sent here
+	r := newReplayer(testSpan, qw, replayFrom, replayTo, 5*time.Second, testLogger())
+	logged := at("13:24:47.123456")
+
+	feed(t, r,
+		logRecord{TS: at("13:24:46"), Topic: "ebus/5/dev-1/$description", Payload: coreDescription(t)},
+		logRecord{TS: logged, Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+	)
+
+	out := qw.buf.String()
+	if !strings.HasPrefix(out, "panel_core,") {
+		t.Fatalf("expected a panel_core row, got:\n%s", out)
+	}
+	if want := fmt.Sprintf(" %d\n", logged.UnixNano()); !strings.HasSuffix(out, want) {
+		t.Errorf("row not stamped at the logged time %v:\n%s", logged, out)
+	}
+}

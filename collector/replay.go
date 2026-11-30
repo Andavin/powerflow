@@ -1,0 +1,62 @@
+package main
+
+import (
+	"log/slog"
+	"time"
+)
+
+// replayer feeds logged MQTT messages through the live collector's own
+// pipeline (Collector → State → bufferBatch) with the clock set to each
+// message's logged time, so the rows it produces are the rows a running
+// collector would have written at that moment. It never touches MQTT.
+type replayer struct {
+	from, to   time.Time
+	flushEvery time.Duration
+	logger     *slog.Logger
+
+	state     *State
+	collector *Collector
+	energy    *EnergyTracker
+	qdb       *QuestDBWriter
+
+	clock   time.Time      // the logged time of the message being replayed
+	pending []pendingWrite // node snapshots queued for the next flush cycle
+}
+
+func newReplayer(span SpanConfig, qdb *QuestDBWriter, from, to time.Time, flushEvery time.Duration, logger *slog.Logger) *replayer {
+	r := &replayer{from: from, to: to, flushEvery: flushEvery, logger: logger, qdb: qdb}
+	r.state = NewState(span.DeviceID, logger, span.parsedReadinessGrace)
+	r.state.SetClock(r.now)
+	r.energy = NewEnergyTracker(logger)
+	r.collector = NewCollector(r.state, span, logger, r.onUpdate)
+	r.collector.SetClock(r.now)
+	return r
+}
+
+func (r *replayer) now() time.Time { return r.clock }
+
+// onUpdate mirrors the live collector's: queue the node's current snapshot,
+// stamped with the update's (logged) time.
+func (r *replayer) onUpdate(u UpdateResult) {
+	r.pending = append(r.pending, pendingWrite{
+		nodeID: u.NodeID,
+		props:  r.state.NodeValues(u.NodeID),
+		ts:     u.Timestamp,
+	})
+}
+
+// handle replays one logged message.
+func (r *replayer) handle(rec logRecord) error {
+	r.clock = rec.TS
+	r.collector.Handle(rec.Topic, rec.Payload)
+	return nil
+}
+
+// finish runs the last flush cycle for anything still queued.
+func (r *replayer) finish() {
+	if len(r.pending) == 0 {
+		return
+	}
+	bufferBatch(r.pending, r.qdb, r.energy, r.state, false, allPinnedColumns(), r.logger)
+	r.pending = nil
+}
