@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -155,6 +156,16 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 		return replaySummary{}, err
 	}
 
+	// stdin can only be read once, but a re-pass reads the sources again.
+	if opts.Write {
+		sources, cleanup, err := copyStdinSource(opts.Sources, stdin)
+		if err != nil {
+			return replaySummary{}, err
+		}
+		defer cleanup()
+		opts.Sources = sources
+	}
+
 	var sum replaySummary
 	for {
 		sum.Passes++
@@ -168,6 +179,37 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 		}
 		logger.Warn("QuestDB rejected columns; replaying the window again without them", "pass", sum.Passes)
 	}
+}
+
+// copyStdinSource copies stdin to a temporary file (in $TMPDIR) when "-" is
+// among the sources, and returns the sources with "-" pointing at the copy.
+func copyStdinSource(sources []string, stdin io.Reader) ([]string, func(), error) {
+	out := append([]string(nil), sources...)
+	cleanup := func() {}
+	for i, src := range out {
+		if src != "-" {
+			continue
+		}
+		if stdin == nil {
+			return nil, cleanup, fmt.Errorf("source \"-\" given but no stdin available")
+		}
+		f, err := os.CreateTemp("", "span-replay-stdin-*.ndjson")
+		if err != nil {
+			return nil, cleanup, err
+		}
+		cleanup = func() { os.Remove(f.Name()) }
+		_, err = io.Copy(f, stdin)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			cleanup()
+			return nil, func() {}, fmt.Errorf("copy stdin: %w", err)
+		}
+		out[i] = f.Name()
+		break // stdin can be named once; a second "-" would read nothing
+	}
+	return out, cleanup, nil
 }
 
 // replayPass reads the sources once, replaying the window with a fresh

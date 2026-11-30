@@ -271,11 +271,10 @@ func TestReplayLogs_UnreachableQuestDBFailsWithoutTouchingTheSpool(t *testing.T)
 	}
 }
 
-// When QuestDB rejects a column, the live writer quarantines it but loses that
-// request's rows for the table. A replay can't accept the loss, so it runs
-// again with the learned quarantine; DEDUP makes re-sending the rows that did
-// commit harmless.
-func TestReplayLogs_RePassesWithLearnedQuarantineWhenQuestDBRejectsAColumn(t *testing.T) {
+// postalCodeRejecter is a fake QuestDB that rejects any request carrying
+// panel_core.postal_code (STRING into a DOUBLE column) and accepts the rest.
+func postalCodeRejecter(t *testing.T) (*httptest.Server, func() []string) {
+	t.Helper()
 	var mu sync.Mutex
 	var bodies []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -285,12 +284,22 @@ func TestReplayLogs_RePassesWithLearnedQuarantineWhenQuestDBRejectsAColumn(t *te
 		mu.Unlock()
 		if strings.Contains(string(b), "postal_code") {
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(castErrorBody)) // panel_core.postal_code: STRING into DOUBLE
+			_, _ = w.Write([]byte(castErrorBody))
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
+	return srv, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), bodies...)
+	}
+}
+
+// postalCodeLog writes a log whose core node carries a postal code.
+func postalCodeLog(t *testing.T) string {
+	t.Helper()
 	desc := mustMarshal(t, DeviceDescription{Nodes: map[string]NodeSchema{
 		"core": {Properties: map[string]PropertySchema{"voltage": {Datatype: "float"}, "postal-code": {Datatype: "string"}}},
 	}})
@@ -300,12 +309,11 @@ func TestReplayLogs_RePassesWithLearnedQuarantineWhenQuestDBRejectsAColumn(t *te
 		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/postal-code", Payload: []byte("59937")},
 		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
 	)
-	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}, Write: true}
+	return path
+}
 
-	sum, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger())
-	if err != nil {
-		t.Fatalf("replayLogs: %v", err)
-	}
+func assertRePassDelivered(t *testing.T, sum replaySummary, bodies []string) {
+	t.Helper()
 	if len(bodies) != 2 {
 		t.Fatalf("want the rejected send plus one re-pass, got %d requests", len(bodies))
 	}
@@ -315,6 +323,39 @@ func TestReplayLogs_RePassesWithLearnedQuarantineWhenQuestDBRejectsAColumn(t *te
 	if sum.Passes != 2 {
 		t.Errorf("Passes = %d, want 2", sum.Passes)
 	}
+}
+
+// When QuestDB rejects a column, the live writer quarantines it but loses that
+// request's rows for the table. A replay can't accept the loss, so it runs
+// again with the learned quarantine; DEDUP makes re-sending the rows that did
+// commit harmless.
+func TestReplayLogs_RePassesWithLearnedQuarantineWhenQuestDBRejectsAColumn(t *testing.T) {
+	srv, bodies := postalCodeRejecter(t)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{postalCodeLog(t)}, Write: true}
+
+	sum, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger())
+	if err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+	assertRePassDelivered(t, sum, bodies())
+}
+
+// stdin can only be read once, so a written replay from "-" keeps a copy of
+// what it read; otherwise a re-pass would find stdin empty and the rejected
+// rows would never be delivered.
+func TestReplayLogs_RePassWorksWhenTheLogComesFromStdin(t *testing.T) {
+	srv, bodies := postalCodeRejecter(t)
+	logData, err := os.ReadFile(postalCodeLog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{"-"}, Write: true}
+
+	sum, err := replayLogs(testReplayConfig(t, srv.URL), opts, strings.NewReader(string(logData)), testLogger())
+	if err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+	assertRePassDelivered(t, sum, bodies())
 }
 
 // A rejection QuestDB doesn't attribute to a column can't be healed by a
