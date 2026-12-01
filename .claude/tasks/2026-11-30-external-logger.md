@@ -23,6 +23,13 @@ automatically with logging.
     download through gzip, token redacted in Caddy access logs.
   - Not yet deployed (the user does that; no access from here).
 
+- PR #49 independent review (2026-12-01): merge after one fix. Fixed:
+  missing ca.pem now stops compose (long bind syntax, create_host_path:
+  false) instead of a root-owned directory + crash loop; README states the
+  NTP wait is unbounded by design, IPv4-only ALLOWED_IPS, hex tokens.
+  Known, accepted: Caddy follows symlinks (only a writer to the volume
+  could plant one); the listing shows names of files that cannot be fetched.
+
 ## Key decisions
 - Not tied to any hardware (user): named "external logger", nothing named
   after a specific board; must work on amd64 and arm64 (both images are
