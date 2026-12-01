@@ -147,6 +147,11 @@ type replayOptions struct {
 	// window. Off by default: those rows would be duplicated at slightly
 	// different timestamps.
 	AllowOverlap bool
+
+	// AllowMissingSchema writes even if devices sent data in the window with
+	// no $description. Off by default: the panel's readings are not written
+	// without its description, and other devices' rows land in unknown_topics.
+	AllowMissingSchema bool
 }
 
 // coverage describes what of the window was actually replayed.
@@ -168,7 +173,8 @@ type replaySummary struct {
 	Sent   int            // write requests that reached QuestDB, across passes
 
 	// Undescribed lists devices that sent data in the window with no
-	// $description before or inside it (their rows are misrouted or mistyped).
+	// $description before or inside it: the panel's readings are then not
+	// written, and other devices' rows land in unknown_topics.
 	Undescribed []string
 }
 
@@ -206,7 +212,7 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 		opts.Sources = sources
 	}
 
-	if opts.Write {
+	if opts.Write && !opts.AllowMissingSchema {
 		if err := checkSchema(cfg.Span, opts); err != nil {
 			return replaySummary{}, err
 		}
@@ -239,8 +245,9 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 
 // checkSchema reads the sources once before anything is written and refuses
 // the write when a device sent data in the window with no $description before
-// or inside it. Those rows would land in unknown_topics or with guessed types,
-// and QuestDB has no row-level delete.
+// or inside it. Without the panel's own description nothing is written (its
+// readings wait for a schema that never comes); without a child device's, its
+// rows land in unknown_topics. QuestDB has no row-level delete.
 func checkSchema(span SpanConfig, opts replayOptions) error {
 	cov := newSchemaCoverage(span.TopicPrefix)
 	reader := logReader{}
@@ -255,9 +262,10 @@ func checkSchema(span SpanConfig, opts replayOptions) error {
 	}
 	if missing := cov.missing(); len(missing) > 0 {
 		return fmt.Errorf("%d device(s) sent data in the window with no $description before or inside it "+
-			"(%s), so their rows would be misrouted or mistyped. Add an earlier hour file holding their "+
+			"(%s): the panel's readings are not written without its description, and other devices' "+
+			"rows land in unknown_topics. Add an earlier hour file holding their "+
 			"$description as the first source: logger 0.2.0+ copies it to the top of every file, older "+
-			"logs have it only after a logger reconnect", len(missing), strings.Join(missing, ", "))
+			"logs have it only after a logger reconnect. To write them anyway, pass --allow-missing-schema", len(missing), strings.Join(missing, ", "))
 	}
 	return nil
 }

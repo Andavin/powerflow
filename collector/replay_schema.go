@@ -8,8 +8,9 @@ import (
 // schemaCoverage records which devices sent data in the replay window without
 // any $description, before or inside the window, to say what they are. The
 // panel only publishes $description when a client connects, so logs from a
-// long connection may hold none; replayed without one, child devices are
-// routed to unknown_topics and values get guessed types.
+// long connection may hold none. Replayed without one, the panel's readings
+// are never written (they wait for a schema), and a child device's rows land
+// in unknown_topics.
 type schemaCoverage struct {
 	parent    string          // "<topic_prefix>/", the level above every device
 	described map[string]bool // devices with a $description seen so far

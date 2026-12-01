@@ -32,6 +32,7 @@ func runReplayCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) 
 	write := fs.Bool("write", false, "insert into QuestDB (without it, a dry run that writes nothing)")
 	suffix := fs.String("table-suffix", "", "write to staging tables <table><suffix>, cloned from the base tables, instead of the base tables")
 	allowOverlap := fs.Bool("allow-overlap", false, "write even if the target tables already hold rows in the window")
+	allowMissingSchema := fs.Bool("allow-missing-schema", false, "write even if devices sent data with no $description (their rows are dropped or land in unknown_topics)")
 	qdbHost := fs.String("questdb-host", "", "QuestDB host (overrides the config)")
 	qdbPort := fs.Int("questdb-port", 0, "QuestDB HTTP port (overrides the config)")
 	if err := fs.Parse(args); err != nil {
@@ -74,7 +75,8 @@ func runReplayCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) 
 	}
 
 	opts := replayOptions{From: fromT.UTC(), To: toT.UTC(), Sources: fs.Args(),
-		Write: *write, TableSuffix: *suffix, AllowOverlap: *allowOverlap}
+		Write: *write, TableSuffix: *suffix, AllowOverlap: *allowOverlap,
+		AllowMissingSchema: *allowMissingSchema}
 	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	sum, err := replayLogs(cfg, opts, stdin, logger)
 	printReplaySummary(stdout, opts, sum, err)
