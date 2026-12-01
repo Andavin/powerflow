@@ -176,7 +176,8 @@ const sendBytes = 1 << 20
 // A column QuestDB rejects is quarantined (as in the live writer), but the
 // request's rows for that table are lost; so after a pass that quarantined
 // anything, the whole window is replayed again without those columns. DEDUP
-// makes re-sending rows that already committed harmless.
+// makes re-sending rows that already committed harmless. A rejection that
+// teaches the quarantine nothing new would recur, so it fails the replay.
 func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.Logger) (replaySummary, error) {
 	qcfg := cfg.QuestDB
 	qcfg.SpoolDir = "" // never touch a live collector's retry spool
@@ -350,12 +351,16 @@ func replayPass(cfg *Config, opts replayOptions, stdin io.Reader, qw *QuestDBWri
 			qw.discardBuffer()
 			return nil
 		}
-		qw.unattributed = ""
+		before := qw.quarantineSize()
 		if err := qw.Flush(); err != nil {
 			return err
 		}
-		if qw.unattributed != "" {
-			return fmt.Errorf("QuestDB rejected rows without naming a column, so they cannot be recovered by re-sending: %s", qw.unattributed)
+		// A rejection that taught the quarantine a new column is healed by the
+		// re-pass. One that didn't (no column named, or a column of a table
+		// whose rows are always sent in full) would recur, so those rows can't
+		// be written by re-sending.
+		if qw.rejection != "" && qw.quarantineSize() == before {
+			return fmt.Errorf("QuestDB rejected rows that re-sending cannot recover, so they were not written: %s", qw.rejection)
 		}
 		return nil
 	}

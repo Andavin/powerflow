@@ -360,6 +360,45 @@ func TestReplayLogs_FailsOnARejectionNotAttributedToAColumn(t *testing.T) {
 	}
 }
 
+// lugEnergyLog writes a log with two upstream counter readings 5 s apart,
+// which replays as one power_usage row.
+func lugEnergyLog(t *testing.T) string {
+	t.Helper()
+	desc := mustMarshal(t, DeviceDescription{Nodes: map[string]NodeSchema{
+		"lugs-upstream": {Properties: map[string]PropertySchema{
+			"imported-energy": {Datatype: "float"}, "exported-energy": {Datatype: "float"},
+		}},
+	}})
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path,
+		logRecord{TS: at("13:00:00"), Topic: "ebus/5/dev-1/$description", Payload: desc},
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/lugs-upstream/imported-energy", Payload: []byte("100.0")},
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/lugs-upstream/exported-energy", Payload: []byte("0.0")},
+		logRecord{TS: at("13:00:06"), Topic: "ebus/5/dev-1/lugs-upstream/imported-energy", Payload: []byte("103.0")},
+	)
+	return path
+}
+
+// Quarantining a column only helps tables whose rows drop quarantined
+// columns. A rejection that keeps coming back after the quarantine has
+// learned the column (here on power_usage, whose rows are always built in
+// full) means those rows are never written, and the replay must fail rather
+// than report them as replayed.
+func TestReplayLogs_FailsWhenARejectionPersistsAfterQuarantine(t *testing.T) {
+	srv, _, _ := fakeQuestDB(t, fakeDB{onWrite: func(body string) (int, string) {
+		if strings.Contains(body, "power_usage") {
+			return http.StatusBadRequest, `{"code":"invalid","message":"failed to parse line protocol:\nerrors encountered on line(s):\nerror in line 2: table: power_usage, column: period; cast error from protocol type: LONG to column type: SYMBOL","line":2,"errorId":"pu-1"}`
+		}
+		return http.StatusNoContent, ""
+	}})
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{lugEnergyLog(t)}, Write: true}
+
+	_, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger())
+	if err == nil || !strings.Contains(err.Error(), "table: power_usage, column: period") {
+		t.Fatalf("err = %v, want a failure carrying QuestDB's rejection of power_usage.period", err)
+	}
+}
+
 // fakeDB configures fakeQuestDB.
 type fakeDB struct {
 	existing map[string]int                  // rows already in the window, per table

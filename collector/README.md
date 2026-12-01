@@ -188,8 +188,9 @@ What it guards against:
 - **Missing schema.** A window that starts mid-stream is primed with the latest
   `$description` from before `--from`.
 - **Rejected columns.** If QuestDB rejects a column, the window is replayed again
-  without it (DEDUP makes re-sending idempotent). A rejection QuestDB doesn't pin
-  on a column fails the run.
+  without it (DEDUP makes re-sending idempotent). A rejection that dropping a
+  column can't fix (QuestDB names no column, or names one in `power_usage` or
+  `unknown_topics`, whose rows are always sent in full) fails the run.
 - **Stalls.** The summary's largest gap shows where the logger itself stalled.
   After a stall, the logger's backlog arrives stamped with the time the stall
   ended, so choose windows where the logger was healthy.
