@@ -258,6 +258,28 @@ func TestReplayLogs_ReportsDevicesWithDataButNoDescription(t *testing.T) {
 	}
 }
 
+// A description from before the window (an earlier hour file, or the copy the
+// logger writes at the top of each file) or from inside it is enough: neither
+// device is reported.
+func TestReplayLogs_DescriptionsBeforeOrInsideTheWindowCount(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path,
+		logRecord{TS: at("12:59:00"), Topic: "ebus/5/dev-1/$description", Payload: coreDescription(t)},
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+		logRecord{TS: at("13:00:02"), Topic: "ebus/5/circuit-a/$description", Payload: []byte(`{"type":"energy.ebus.device.circuit"}`)},
+		logRecord{TS: at("13:00:03"), Topic: "ebus/5/circuit-a/power/active-power", Payload: []byte("-40")},
+	)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}}
+
+	sum, err := replayLogs(testReplayConfig(t, "http://127.0.0.1:1"), opts, nil, testLogger())
+	if err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+	if len(sum.Undescribed) != 0 {
+		t.Errorf("Undescribed = %v, want none", sum.Undescribed)
+	}
+}
+
 // With --write the rows are sent to QuestDB, still stamped with the logged time.
 func TestReplayLogs_WriteSendsRowsAtTheLoggedTime(t *testing.T) {
 	srv, writes, _ := fakeQuestDB(t, fakeDB{})
