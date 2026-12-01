@@ -172,6 +172,19 @@ def test_a_cleared_description_is_not_copied_into_later_files(tmp_path):
     assert copies == ["ebus/5/kept/$description"]
 
 
+def test_a_binary_description_copy_keeps_its_encoding(tmp_path):
+    """A copy without "enc" would hand base64 text to a reader as if it were
+    the payload, and the schema would fail to parse."""
+    log = mqttlog.RollingLog(str(tmp_path), keep_hours=25)
+    log.write("2026-09-11T05:10:00.000000Z", "ebus/5/dev/$description", "AAEC", enc="base64")
+    log.write("2026-09-11T06:00:01.000000Z", "ebus/5/dev/core/voltage", "121")
+    log.close()
+
+    copy = read_records(tmp_path / "2026-09-11T06.ndjson")[0]
+    assert copy["snapshot"] is True
+    assert (copy["payload"], copy["enc"]) == ("AAEC", "base64")
+
+
 def test_every_record_is_flushed_immediately(tmp_path):
     """A SIGKILL must not lose buffered records."""
     log = mqttlog.RollingLog(str(tmp_path), keep_hours=2)
