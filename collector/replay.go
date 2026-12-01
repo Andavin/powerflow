@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -35,6 +36,7 @@ type replayer struct {
 
 	primed  map[string][]byte // latest pre-window $description per topic
 	started bool              // first in-window message seen (primes applied)
+	schema  *schemaCoverage   // devices with window data but no $description
 
 	cov coverage // what of the window was actually replayed
 }
@@ -42,7 +44,7 @@ type replayer struct {
 func newReplayer(span SpanConfig, qdb *QuestDBWriter, from, to time.Time, flushEvery time.Duration, logger *slog.Logger) *replayer {
 	r := &replayer{from: from, to: to, flushEvery: flushEvery, logger: logger, qdb: qdb,
 		strictSchema: span.StrictSchema, pins: allPinnedColumns(),
-		nextFlush: from.Add(flushEvery)}
+		nextFlush: from.Add(flushEvery), schema: newSchemaCoverage(span.TopicPrefix)}
 	r.state = NewState(span.DeviceID, logger, span.parsedReadinessGrace)
 	r.state.SetClock(r.now)
 	r.energy = NewEnergyTracker(logger)
@@ -67,6 +69,7 @@ func (r *replayer) onUpdate(u UpdateResult) {
 // before it, the latest $description per device is kept for priming.
 func (r *replayer) handle(rec logRecord) error {
 	if rec.TS.Before(r.from) {
+		r.schema.observe(rec.Topic, rec.TS, false)
 		if strings.HasSuffix(rec.Topic, "/$description") {
 			if r.primed == nil {
 				r.primed = make(map[string][]byte)
@@ -78,6 +81,7 @@ func (r *replayer) handle(rec logRecord) error {
 	if !rec.TS.Before(r.to) {
 		return nil
 	}
+	r.schema.observe(rec.Topic, rec.TS, true)
 	if !r.started {
 		r.started = true
 		r.cov.First = rec.TS
@@ -144,6 +148,11 @@ type replayOptions struct {
 	// window. Off by default: those rows would be duplicated at slightly
 	// different timestamps.
 	AllowOverlap bool
+
+	// AllowMissingSchema writes even if devices sent data in the window
+	// before their $description was known. Off by default: those readings are
+	// lost or misrouted (see checkSchema).
+	AllowMissingSchema bool
 }
 
 // coverage describes what of the window was actually replayed.
@@ -163,6 +172,10 @@ type replaySummary struct {
 	Rows   map[string]int // rows per table, from the final pass
 	Passes int            // >1 when QuestDB rejected columns and the window was re-sent
 	Sent   int            // write requests that reached QuestDB, across passes
+
+	// Undescribed lists devices that sent data in the window before their
+	// $description was known (see checkSchema for what that costs).
+	Undescribed []string
 }
 
 // sendBytes is how much buffered line protocol triggers a send (or, in a dry
@@ -188,6 +201,22 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 	}
 	qw.SetTableSuffix(opts.TableSuffix)
 
+	// stdin can only be read once, but the schema check and a re-pass read
+	// the sources again.
+	if opts.Write {
+		sources, cleanup, err := copyStdinSource(opts.Sources, stdin)
+		if err != nil {
+			return replaySummary{}, err
+		}
+		defer cleanup()
+		opts.Sources = sources
+	}
+
+	if opts.Write && !opts.AllowMissingSchema {
+		if err := checkSchema(cfg.Span, opts); err != nil {
+			return replaySummary{}, err
+		}
+	}
 	if opts.Write && opts.TableSuffix != "" {
 		if err := cloneStagingTables(qw, opts.TableSuffix); err != nil {
 			return replaySummary{}, err
@@ -197,16 +226,6 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 		if err := checkWindowEmpty(qw, cfg.Span.DeviceID, opts); err != nil {
 			return replaySummary{}, err
 		}
-	}
-
-	// stdin can only be read once, but a re-pass reads the sources again.
-	if opts.Write {
-		sources, cleanup, err := copyStdinSource(opts.Sources, stdin)
-		if err != nil {
-			return replaySummary{}, err
-		}
-		defer cleanup()
-		opts.Sources = sources
 	}
 
 	var sum replaySummary
@@ -222,6 +241,39 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 		}
 		logger.Warn("QuestDB rejected columns; replaying the window again without them", "pass", sum.Passes)
 	}
+}
+
+// errPastWindow stops checkSchema's read at the first record past --to.
+var errPastWindow = errors.New("past the replay window")
+
+// checkSchema reads the sources once before anything is written and refuses
+// the write when a device sent data in the window before its $description was
+// known. Until the panel's own description arrives, every reading (any
+// device's) waits in the pre-description buffer and collapses into one row per
+// node when it lands, or is never written if it doesn't; with the panel
+// described, a child device without one has its rows land in unknown_topics.
+// QuestDB has no row-level delete.
+func checkSchema(span SpanConfig, opts replayOptions) error {
+	cov := newSchemaCoverage(span.TopicPrefix)
+	reader := logReader{}
+	err := reader.each(opts.Sources, func(rec logRecord) error {
+		if !rec.TS.Before(opts.To) {
+			return errPastWindow // records are in time order: nothing later matters
+		}
+		cov.observe(rec.Topic, rec.TS, !rec.TS.Before(opts.From))
+		return nil
+	})
+	if err != nil && !errors.Is(err, errPastWindow) {
+		return err
+	}
+	if missing := cov.missing(); len(missing) > 0 {
+		return fmt.Errorf("%d device(s) sent data in the window before their $description was known "+
+			"(%s): without the panel's description readings are held back and lost, and with it a "+
+			"device lacking its own lands in unknown_topics. Add an earlier hour file holding their "+
+			"$description as the first source: logger 0.2.0+ copies it to the top of every file, older "+
+			"logs have it only after a logger reconnect. To write them anyway, pass --allow-missing-schema", len(missing), strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 // checkWindowEmpty refuses a write into a window where any collector table
@@ -389,6 +441,7 @@ func replayPass(cfg *Config, opts replayOptions, stdin io.Reader, qw *QuestDBWri
 	r.finish()
 	sum.Messages, sum.Malformed = reader.Lines-reader.Malformed, reader.Malformed
 	sum.coverage = r.cov
+	sum.Undescribed = r.schema.missing()
 	return drain()
 }
 

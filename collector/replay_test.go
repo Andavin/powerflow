@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -233,6 +234,170 @@ func TestReplayLogs_DryRunCountsRowsAndSendsNothing(t *testing.T) {
 	}
 	if body := sent(); body != "" {
 		t.Errorf("dry run sent data:\n%s", body)
+	}
+}
+
+// The panel only publishes $description when a client connects, so logs from
+// a long connection may hold none. Without it, circuits and lugs are routed to
+// unknown_topics with guessed types. The summary names every device that sent
+// data in the window with no description before or inside it.
+func TestReplayLogs_ReportsDevicesWithDataButNoDescription(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path,
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+		logRecord{TS: at("13:00:02"), Topic: "ebus/5/circuit-a/power/active-power", Payload: []byte("-40")},
+	)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}}
+
+	sum, err := replayLogs(testReplayConfig(t, "http://127.0.0.1:1"), opts, nil, testLogger())
+	if err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+	if want := []string{"circuit-a", "dev-1"}; !reflect.DeepEqual(sum.Undescribed, want) {
+		t.Errorf("Undescribed = %v, want %v", sum.Undescribed, want)
+	}
+}
+
+// A description from before the window (an earlier hour file, or the copy the
+// logger writes at the top of each file) or from inside it is enough: neither
+// device is reported.
+func TestReplayLogs_DescriptionsBeforeOrInsideTheWindowCount(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path,
+		logRecord{TS: at("12:59:00"), Topic: "ebus/5/dev-1/$description", Payload: coreDescription(t)},
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+		logRecord{TS: at("13:00:02"), Topic: "ebus/5/circuit-a/$description", Payload: []byte(`{"type":"energy.ebus.device.circuit"}`)},
+		logRecord{TS: at("13:00:03"), Topic: "ebus/5/circuit-a/power/active-power", Payload: []byte("-40")},
+	)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}}
+
+	sum, err := replayLogs(testReplayConfig(t, "http://127.0.0.1:1"), opts, nil, testLogger())
+	if err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+	if len(sum.Undescribed) != 0 {
+		t.Errorf("Undescribed = %v, want none", sum.Undescribed)
+	}
+}
+
+// A description that only arrives late in the window (a pre-0.2.0 logger's
+// reconnect) is too late: until then every reading waits in the
+// pre-description buffer and collapses into one row per node when it lands.
+// The real 2026-11-29T08 file lost 57 minutes this way, so the device is
+// reported even though a description eventually appears.
+func TestReplayLogs_ReportsADescriptionThatArrivesLongAfterTheData(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path,
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+		logRecord{TS: at("13:10:00"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.7")},
+		logRecord{TS: at("13:30:00"), Topic: "ebus/5/dev-1/$description", Payload: coreDescription(t)},
+	)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}}
+
+	sum, err := replayLogs(testReplayConfig(t, "http://127.0.0.1:1"), opts, nil, testLogger())
+	if err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+	if want := []string{"dev-1"}; !reflect.DeepEqual(sum.Undescribed, want) {
+		t.Errorf("Undescribed = %v, want %v", sum.Undescribed, want)
+	}
+}
+
+// On a logger reconnect the broker sends every retained message at once, and
+// a device's values can land a few microseconds before its $description (22 µs
+// in the real 2026-11-29T08 file). Nothing is lost in that case, so it isn't
+// reported.
+func TestReplayLogs_ToleratesDataJustAheadOfTheDescriptionInAReconnectBurst(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	burst := at("13:00:01")
+	writeLog(t, path,
+		logRecord{TS: burst, Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+		logRecord{TS: burst.Add(22 * time.Microsecond), Topic: "ebus/5/dev-1/$description", Payload: coreDescription(t)},
+		logRecord{TS: at("13:00:10"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.7")},
+	)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}}
+
+	sum, err := replayLogs(testReplayConfig(t, "http://127.0.0.1:1"), opts, nil, testLogger())
+	if err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+	if len(sum.Undescribed) != 0 {
+		t.Errorf("Undescribed = %v, want none", sum.Undescribed)
+	}
+}
+
+// Only topics the collector turns into rows count as data. A Homie broadcast,
+// a command topic (<node>/<prop>/set) or a node attribute (<node>/$name) is
+// dropped by the collector whatever the schema, so it must not trip the check.
+func TestReplayLogs_IgnoresTopicsTheCollectorNeverWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path,
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/$broadcast/alert", Payload: []byte("x")},
+		logRecord{TS: at("13:00:02"), Topic: "ebus/5/circuit-a/relay/state/set", Payload: []byte("OPEN")},
+		logRecord{TS: at("13:00:03"), Topic: "ebus/5/circuit-b/relay/$name", Payload: []byte("Relay")},
+	)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}}
+
+	sum, err := replayLogs(testReplayConfig(t, "http://127.0.0.1:1"), opts, nil, testLogger())
+	if err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+	if len(sum.Undescribed) != 0 {
+		t.Errorf("Undescribed = %v, want none", sum.Undescribed)
+	}
+}
+
+// The write check uses the same window as the replay: a device that only
+// sends data after --to is never replayed, so it doesn't block the write.
+func TestReplayLogs_WriteCheckIgnoresDataAfterTheWindow(t *testing.T) {
+	srv, _, _ := fakeQuestDB(t, fakeDB{})
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path,
+		logRecord{TS: at("12:59:30"), Topic: "ebus/5/dev-1/$description", Payload: coreDescription(t)},
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+		logRecord{TS: at("14:00:00"), Topic: "ebus/5/circuit-a/power/active-power", Payload: []byte("-40")},
+	)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}, Write: true}
+
+	if _, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger()); err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+}
+
+// Data from before --from is never replayed, so a device that only sent data
+// then doesn't need a description and doesn't block the write.
+func TestReplayLogs_WriteCheckIgnoresDataBeforeTheWindow(t *testing.T) {
+	srv, _, _ := fakeQuestDB(t, fakeDB{})
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path,
+		logRecord{TS: at("12:59:00"), Topic: "ebus/5/circuit-a/power/active-power", Payload: []byte("-40")},
+		logRecord{TS: at("12:59:30"), Topic: "ebus/5/dev-1/$description", Payload: coreDescription(t)},
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+	)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}, Write: true}
+
+	if _, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger()); err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+}
+
+// Rows misrouted for lack of a schema can't be deleted from QuestDB, so a
+// write is refused up front, before any table is created or row sent, naming
+// the devices and how to supply their descriptions.
+func TestReplayLogs_WriteIsRefusedWhenDevicesHaveNoDescription(t *testing.T) {
+	srv, writes, execs := fakeQuestDB(t, fakeDB{})
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path,
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+	)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}, Write: true, TableSuffix: "_replay"}
+
+	_, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger())
+	if err == nil || !strings.Contains(err.Error(), "dev-1") || !strings.Contains(err.Error(), "$description") {
+		t.Fatalf("err = %v, want a refusal naming dev-1 and $description", err)
+	}
+	if len(writes()) != 0 || len(execs()) != 0 {
+		t.Errorf("refused write still reached QuestDB: %d writes, %d queries", len(writes()), len(execs()))
 	}
 }
 

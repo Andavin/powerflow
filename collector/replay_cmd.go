@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -32,6 +33,7 @@ func runReplayCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) 
 	write := fs.Bool("write", false, "insert into QuestDB (without it, a dry run that writes nothing)")
 	suffix := fs.String("table-suffix", "", "write to staging tables <table><suffix>, cloned from the base tables, instead of the base tables")
 	allowOverlap := fs.Bool("allow-overlap", false, "write even if the target tables already hold rows in the window")
+	allowMissingSchema := fs.Bool("allow-missing-schema", false, "write even if devices sent data before their $description was known (those readings are lost or misrouted)")
 	qdbHost := fs.String("questdb-host", "", "QuestDB host (overrides the config)")
 	qdbPort := fs.Int("questdb-port", 0, "QuestDB HTTP port (overrides the config)")
 	if err := fs.Parse(args); err != nil {
@@ -74,7 +76,8 @@ func runReplayCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) 
 	}
 
 	opts := replayOptions{From: fromT.UTC(), To: toT.UTC(), Sources: fs.Args(),
-		Write: *write, TableSuffix: *suffix, AllowOverlap: *allowOverlap}
+		Write: *write, TableSuffix: *suffix, AllowOverlap: *allowOverlap,
+		AllowMissingSchema: *allowMissingSchema}
 	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	sum, err := replayLogs(cfg, opts, stdin, logger)
 	printReplaySummary(stdout, opts, sum, err)
@@ -129,6 +132,12 @@ func printReplaySummary(w io.Writer, opts replayOptions, sum replaySummary, err 
 	sort.Strings(tables)
 	for _, t := range tables {
 		fmt.Fprintf(w, "rows      %-28s %d rows\n", t, sum.Rows[t])
+	}
+	if len(sum.Undescribed) > 0 {
+		fmt.Fprintf(w, "no schema %d device(s) sent data before their $description was known: %s\n",
+			len(sum.Undescribed), strings.Join(sum.Undescribed, ", "))
+		fmt.Fprintln(w, "          without the panel's, readings are held back and lost; with it, a device lacking")
+		fmt.Fprintln(w, "          its own lands in unknown_topics. Add an earlier hour file holding them, first")
 	}
 	if sum.Passes > 1 {
 		fmt.Fprintf(w, "passes    %d (QuestDB rejected columns; the window was re-sent without them)\n", sum.Passes)

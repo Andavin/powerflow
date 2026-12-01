@@ -183,3 +183,51 @@ func TestReplayCommand_WriteThatFailsAfterSendingSaysRowsMayBeWritten(t *testing
 		t.Errorf("output wrongly says nothing was written:\n%s", out)
 	}
 }
+
+// --allow-missing-schema writes even when devices have no $description, and
+// without it the refusal says how to override.
+func TestReplayCommand_AllowMissingSchemaFlagWritesAnyway(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	// The panel is described but a circuit device is not: with the flag its
+	// readings are written (to unknown_topics), without it nothing is.
+	writeLog(t, path,
+		logRecord{TS: at("12:59:00"), Topic: "ebus/5/dev-1/$description", Payload: coreDescription(t)},
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/circuit-a/power/active-power", Payload: []byte("-40")},
+		logRecord{TS: at("13:00:10"), Topic: "ebus/5/circuit-a/power/active-power", Payload: []byte("-41")},
+	)
+	srv, writes, _ := fakeQuestDB(t, fakeDB{})
+	host, port := hostPort(t, srv.URL)
+	args := []string{
+		"--config", replayConfigFile(t), "--questdb-host", host, "--questdb-port", port,
+		"--from", "2026-11-29T13:00:00Z", "--to", "2026-11-29T14:00:00Z", "--write",
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := runReplayCommand(append(args, path), nil, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "--allow-missing-schema") {
+		t.Fatalf("without the flag: code = %d, stderr = %q; want 1 and a hint naming --allow-missing-schema", code, stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := runReplayCommand(append(args, "--allow-missing-schema", path), nil, &stdout, &stderr); code != 0 || len(writes()) == 0 {
+		t.Errorf("with the flag: code = %d, writes = %d; want 0 and rows written. stderr:\n%s", code, len(writes()), stderr.String())
+	}
+}
+
+// A dry run is how a replay is checked before writing, so its summary warns
+// about devices with no $description, names them, and says what that means.
+func TestReplayCommand_DryRunWarnsAboutDevicesWithNoDescription(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path, logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")})
+	var stdout, stderr bytes.Buffer
+	code := runReplayCommand([]string{"--config", replayConfigFile(t),
+		"--from", "2026-11-29T13:00:00Z", "--to", "2026-11-29T14:00:00Z", path}, nil, &stdout, &stderr)
+
+	if code != 0 {
+		t.Fatalf("code = %d, stderr:\n%s", code, stderr.String())
+	}
+	for _, want := range []string{"no schema", "dev-1", "$description"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("summary should contain %q:\n%s", want, stdout.String())
+		}
+	}
+}

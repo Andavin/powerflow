@@ -153,6 +153,11 @@ the logger's receive time (`"enc":"base64"` marks a payload that isn't UTF-8):
 {"ts":"2026-11-29T13:24:47.123456Z","topic":"ebus/5/<panel>/core/voltage","payload":"120.5"}
 ```
 
+Since mqttlog 0.2.0 each hour file starts with a copy of the latest
+`$description` per device, marked `"snapshot":true` with the original receive
+time in `"orig_ts"`. Replay uses them like any other description, so every file
+carries its own schema.
+
 A source can be a directory of hour files (`YYYY-MM-DDTHH.ndjson`, optionally
 `.gz`), individual files, or `-` for stdin. Records must be in time order, so
 give one logger's files per run.
@@ -176,8 +181,9 @@ ssh logger-host 'cat /log/2026-11-29T1[3-7].ndjson' | docker compose run --rm --
 |---|---|
 | `--from`, `--to` | Required. The window `[from, to)` in RFC 3339 |
 | `--write` | Insert. Without it nothing is written |
-| `--table-suffix _x` | Write to staging tables `<table>_x`, cloned from the production schema |
+| `--table-suffix _x` | Write to staging tables `<table>_x`, cloned from the base tables' schema |
 | `--allow-overlap` | Write even if the target tables already hold rows in the window |
+| `--allow-missing-schema` | Write even if devices sent data with no `$description` |
 | `--config`, `--questdb-host`, `--questdb-port` | Where QuestDB is and which panel (`span.device_id`) the logs belong to |
 
 What it guards against:
@@ -186,7 +192,14 @@ What it guards against:
   rows, and names the tables. Replayed rows carry the logger's receive time, not
   the collector's, so they would sit beside existing rows rather than replace them.
 - **Missing schema.** A window that starts mid-stream is primed with the latest
-  `$description` from before `--from`.
+  `$description` from before `--from`. A device that sent data in the window
+  before its description was known (allowing 1 s for a reconnect burst) is named
+  in the summary, and `--write` refuses before touching QuestDB. Until the
+  panel's description arrives, every reading waits in a buffer and collapses
+  into one row per node when it lands, or is lost if it never does; with the
+  panel described, a device lacking its own lands in `unknown_topics`. Logs older
+  than mqttlog 0.2.0 hold descriptions only after a logger reconnect, so give an
+  earlier file that has them as the first source.
 - **Rejected columns.** If QuestDB rejects a column, the window is replayed again
   without it (DEDUP makes re-sending idempotent). A rejection that dropping a
   column can't fix fails the run: QuestDB names no column, or names one that
