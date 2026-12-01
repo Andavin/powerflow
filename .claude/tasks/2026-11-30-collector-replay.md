@@ -84,15 +84,19 @@ but the collector stamps messages with arrival time, so it cannot backfill.
 ## Next steps
 1. Drop the staging tables once the owner approves.
 2. ✅ PR #47 merged; CI publishes the 5.1.0 image (amd64 + arm64).
-3. $description availability: the panel only publishes $description (retained)
-   on (re)connect, so hour files after a long connection hold none. On
-   2026-12-01 the server's newest description was in 2026-11-29T13 (72 h
-   retention => gone by ~2026-12-02 13:00Z unless the logger reconnects).
-   Without it, replay routes circuits/lugs to unknown_topics with inferred
-   types, silently. Plan: mqttlog writes the latest retained snapshot at the
-   top of every hour file; replay warns/fails when in-window nodes have no
-   description. Stopgap: pass a description-bearing file first (e.g.
-   recovery/2026-11-29/raw-wired/2026-11-29T13.ndjson).
+3. $description availability:
+   - PR #50 (mqttlog 0.2.0): every hour file starts with the latest
+     $description per topic, marked "snapshot":true + "orig_ts". Reviewed
+     "merge"; CI green; awaiting the owner's OK for an admin merge.
+   - This PR (feature/replay-schema-guard): replay names devices with window
+     data but no $description in the summary, and --write refuses before
+     touching QuestDB unless --allow-missing-schema. Probed: without the
+     panel's own description NOTHING is written (readings wait in the
+     pre-description buffer); without a child's, its rows go to unknown_topics.
+   - The server's newest description is in 2026-11-29T13 (72 h retention =>
+     gone ~2026-12-02 13:00Z). Restarting the server loggers on 0.2.0 makes
+     them reconnect and copy descriptions into every file (needs owner OK).
+     Stopgap: recovery/2026-11-29/raw-wired/2026-11-29T13.ndjson as first source.
 4. Then, per the owner: external logger (PR #49) and automatic recovery (detect a hole, replay the
    external logger's or the server's raw logs into it). Replay needs the mid-stream priming fix first
    (prime all non-energy properties, not only $description) for windows that do not start
