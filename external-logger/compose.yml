@@ -1,0 +1,96 @@
+# External SPAN raw-MQTT logger: runs on any machine other than the server
+# that can reach the panel (amd64 or arm64). Two services share one volume:
+#
+#   logger  the same image as the server's loggers: subscribes to the panel
+#           and writes every message to hourly NDJSON files
+#   files   Caddy, mounting those files read-only and serving them to the
+#           server, which pulls whatever it is missing
+#
+# Nothing here pushes: the server asks, this machine answers. Setup and
+# checks are in README.md.
+
+name: span-external-logger
+
+services:
+  logger:
+    image: ghcr.io/andavin/powerflow-mqttlog:${MQTTLOG_TAG:-0.2.0}
+    restart: unless-stopped
+    volumes:
+      # Long syntax so a missing ca.pem stops `docker compose up` with "bind
+      # source path does not exist". The short form would create ./ca.pem as a
+      # root-owned directory, crash-looping the logger and blocking the copy.
+      - type: bind
+        source: ./ca.pem
+        target: /config/ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      # Named volume, so it lives under /var/lib/docker on persistent disk.
+      # Never point it at /tmp: on many distributions that is RAM (tmpfs) and
+      # is lost on reboot.
+      - logs:/log
+    environment:
+      SPAN_MQTT_SERVER: ${PANEL_HOST:?set PANEL_HOST in .env}
+      SPAN_MQTT_PORT: "8883"
+      SPAN_MQTT_USERNAME: ${SPAN_MQTT_USERNAME:?set SPAN_MQTT_USERNAME in .env}
+      SPAN_MQTT_PASSWORD: ${SPAN_MQTT_PASSWORD:?set SPAN_MQTT_PASSWORD in .env}
+      SPAN_MQTT_CA_CERT: /config/ca.pem
+      # MUST differ from every other client on the panel's broker (the server
+      # uses span-mqttlog-01 and span-mqttlog-wifi): a duplicate id makes the
+      # broker evict the other client and the two fight in a reconnect loop.
+      MQTT_CLIENT_ID: span-mqttlog-external
+      # 30 days. An hour is ~12-15 MB uncompressed (~300 MB a day), so this is
+      # about 9 GB; the byte cap below is a backstop, not the usual limit.
+      KEEP_HOURS: "720"
+      MAX_TOTAL_BYTES: "12884901888" # 12 GiB
+      # Sync to disk every 30 s instead of every second, to spare flash
+      # storage such as an SD card. Each message still reaches the kernel
+      # immediately, so only a power cut (not a crash or restart) can lose up
+      # to the last 30 s.
+      FSYNC_SECS: "30"
+    extra_hosts:
+      - "${PANEL_HOST}:${PANEL_IP:?set PANEL_IP in .env}"
+    # Healthcheck comes from the image: red when nothing has been written
+    # recently, not merely when the process has died.
+    logging: &logging
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    mem_limit: 128m
+
+  files:
+    image: caddy:${CADDY_TAG:-2.10-alpine}
+    restart: unless-stopped
+    # Deliberately no depends_on: either service keeps working without the other.
+    ports:
+      - "${LISTEN_PORT:-8080}:8080"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - logs:/log:ro
+    environment:
+      LOG_TOKEN: ${LOG_TOKEN:?set LOG_TOKEN in .env (openssl rand -hex 32)}
+      ALLOWED_IPS: ${ALLOWED_IPS:?set ALLOWED_IPS in .env}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: *logging
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    # The image's caddy binary carries this file capability, and the kernel
+    # refuses to run it when the capability is unavailable ("exec: operation
+    # not permitted"). It only allows binding ports below 1024.
+    cap_add: ["NET_BIND_SERVICE"]
+    read_only: true
+    tmpfs: ["/data", "/config"]
+    mem_limit: 64m
+
+volumes:
+  logs:
