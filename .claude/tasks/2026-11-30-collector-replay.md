@@ -12,8 +12,8 @@ The raw loggers captured ~4h19m of it at full resolution; ~1h40m is truly lost
 but the collector stamps messages with arrival time, so it cannot backfill.
 
 ## Progress
-- 🔄 PR #47 (draft, review fixes done, awaiting second review): `replay` subcommand — https://github.com/Andavin/powerflow/pull/47
-  - 42 new tests (167 total); guards mutation-checked
+- ✅ PR #47 (merged 2026-12-01 after a second review and a re-check said "merge"): `replay` subcommand — https://github.com/Andavin/powerflow/pull/47
+  - 43 new tests (168 total); guards mutation-checked
   - First independent review (2026-11-30): "fix first". Fixed test-first:
     - a rejection that teaches the quarantine nothing (power_usage /
       unknown_topics rows are always sent in full) now fails the replay
@@ -21,6 +21,10 @@ but the collector stamps messages with arrival time, so it cannot backfill.
     - a failed replay prints "write FAILED" (nothing written / may be partially
       written, re-run with --allow-overlap) instead of the success summary;
     - "base tables" replaces "production tables".
+    Second review (fix first): the first fix re-judged a stale, already
+    healed rejection on an empty final drain; drain now skips empty sends.
+    Re-check: merge. Known, non-blocking: a transport timeout on the first
+    request prints "nothing was written" though QuestDB may have committed.
     Deliberately NOT changed: applying dropQuarantined to power_usage /
     unknown_topics in the live writer (keeps this PR free of live-path changes).
   - End-to-end on an isolated QuestDB 10.1.0 with prod schema + real Nov 29 logs:
@@ -79,7 +83,7 @@ but the collector stamps messages with arrival time, so it cannot backfill.
 
 ## Next steps
 1. Drop the staging tables once the owner approves.
-2. Review and merge PR #47; CI publishes the 5.1.0 image (amd64 + arm64).
+2. ✅ PR #47 merged; CI publishes the 5.1.0 image (amd64 + arm64).
 3. $description availability: the panel only publishes $description (retained)
    on (re)connect, so hour files after a long connection hold none. On
    2026-12-01 the server's newest description was in 2026-11-29T13 (72 h
