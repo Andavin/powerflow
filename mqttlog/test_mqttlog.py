@@ -132,6 +132,32 @@ def test_write_rotates_on_the_hour(tmp_path):
     assert (tmp_path / "2026-09-11T06.ndjson").exists()
 
 
+def read_records(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def test_a_new_hour_file_starts_with_the_last_description_seen(tmp_path):
+    """The panel only publishes $description on (re)connect, so an hour written
+    during a long connection had no schema and could not be replayed on its
+    own. Each new file now starts with a copy, marked as one, stamped with the
+    file's first time (so timestamps never go backwards) and carrying the time
+    the original was received."""
+    log = mqttlog.RollingLog(str(tmp_path), keep_hours=25)
+    log.write("2026-09-11T05:10:00.000000Z", "ebus/5/dev/$description", '{"nodes":{}}', retain=True)
+    log.write("2026-09-11T05:59:59.000000Z", "ebus/5/dev/core/voltage", "120")
+    log.write("2026-09-11T06:00:01.000000Z", "ebus/5/dev/core/voltage", "121")
+    log.close()
+
+    records = read_records(tmp_path / "2026-09-11T06.ndjson")
+    assert records[0] == {
+        "ts": "2026-09-11T06:00:01.000000Z", "topic": "ebus/5/dev/$description",
+        "payload": '{"nodes":{}}', "snapshot": True, "orig_ts": "2026-09-11T05:10:00.000000Z",
+    }
+    assert records[1] == {"ts": "2026-09-11T06:00:01.000000Z", "topic": "ebus/5/dev/core/voltage",
+                          "payload": "121"}
+    assert len(records) == 2
+
+
 def test_every_record_is_flushed_immediately(tmp_path):
     """A SIGKILL must not lose buffered records."""
     log = mqttlog.RollingLog(str(tmp_path), keep_hours=2)
