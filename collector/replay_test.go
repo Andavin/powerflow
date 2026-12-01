@@ -326,6 +326,27 @@ func TestReplayLogs_ToleratesDataJustAheadOfTheDescriptionInAReconnectBurst(t *t
 	}
 }
 
+// Only topics the collector turns into rows count as data. A Homie broadcast,
+// a command topic (<node>/<prop>/set) or a node attribute (<node>/$name) is
+// dropped by the collector whatever the schema, so it must not trip the check.
+func TestReplayLogs_IgnoresTopicsTheCollectorNeverWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path,
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/$broadcast/alert", Payload: []byte("x")},
+		logRecord{TS: at("13:00:02"), Topic: "ebus/5/circuit-a/relay/state/set", Payload: []byte("OPEN")},
+		logRecord{TS: at("13:00:03"), Topic: "ebus/5/circuit-b/relay/$name", Payload: []byte("Relay")},
+	)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}}
+
+	sum, err := replayLogs(testReplayConfig(t, "http://127.0.0.1:1"), opts, nil, testLogger())
+	if err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+	if len(sum.Undescribed) != 0 {
+		t.Errorf("Undescribed = %v, want none", sum.Undescribed)
+	}
+}
+
 // Rows misrouted for lack of a schema can't be deleted from QuestDB, so a
 // write is refused up front, before any table is created or row sent, naming
 // the devices and how to supply their descriptions.

@@ -38,7 +38,7 @@ func (s *schemaCoverage) observe(topic string, ts time.Time, inWindow bool) {
 		return
 	}
 	device, sub, ok := strings.Cut(rest, "/")
-	if !ok || device == "" {
+	if !ok || device == "" || strings.HasPrefix(device, "$") {
 		return
 	}
 	switch {
@@ -46,11 +46,21 @@ func (s *schemaCoverage) observe(topic string, ts time.Time, inWindow bool) {
 		if _, seen := s.described[device]; !seen {
 			s.described[device] = ts
 		}
-	case inWindow && !strings.HasPrefix(sub, "$"):
+	case inWindow && isPropertyTopic(sub):
 		if _, seen := s.firstData[device]; !seen {
 			s.firstData[device] = ts
 		}
 	}
+}
+
+// isPropertyTopic reports whether a device sub-topic is "<node>/<property>",
+// the only shape the collector turns into rows (see parseTopic): command
+// topics ("<node>/<prop>/set"), attributes ("<node>/$name") and device-level
+// "$" topics are dropped whatever the schema.
+func isPropertyTopic(sub string) bool {
+	node, prop, ok := strings.Cut(sub, "/")
+	return ok && node != "" && !strings.HasPrefix(node, "$") &&
+		prop != "" && !strings.HasPrefix(prop, "$") && !strings.ContainsRune(prop, '/')
 }
 
 // missing lists, sorted, the devices whose first data in the window came more
