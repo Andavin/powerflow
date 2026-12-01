@@ -139,7 +139,7 @@ outside Docker, point `-config` at a local file: `go run . -config ./config.yml`
 `span-collector replay` loads raw MQTT logs written by [`mqttlog`](../mqttlog)
 back into QuestDB **at the time each message was originally received**. It is
 the recovery path for when the collector was down but a logger kept recording,
-whether on this host or on another machine such as a Pi. The messages go through
+whether on this host or on another machine (an external logger). The messages go through
 the collector's own parsing, state and energy code with the clock set to each
 record's timestamp, so the rows are the ones the collector would have written.
 
@@ -168,7 +168,7 @@ docker compose run --rm --no-deps -v /path/to/logs:/log:ro powerflow-collector \
   --from 2026-11-29T13:24:46Z --to 2026-11-29T17:25:56Z /log
 
 # Logs that live on another machine
-ssh pi 'cat /log/2026-11-29T1[3-7].ndjson' | docker compose run --rm --no-deps -T powerflow-collector \
+ssh logger-host 'cat /log/2026-11-29T1[3-7].ndjson' | docker compose run --rm --no-deps -T powerflow-collector \
   replay --from 2026-11-29T13:24:46Z --to 2026-11-29T17:25:56Z -
 ```
 

@@ -2,7 +2,7 @@
 
 ## Goal
 A `span-collector replay` subcommand that takes raw MQTT logs in the mqttlog
-NDJSON format (this server's loggers, or a Pi's) and writes them into QuestDB at
+NDJSON format (this server's loggers, or an external logger's) and writes them into QuestDB at
 their original timestamps, without touching a running collector.
 
 ## Why now
@@ -90,7 +90,7 @@ but the collector stamps messages with arrival time, so it cannot backfill.
    description. Stopgap: pass a description-bearing file first (e.g.
    recovery/2026-11-29/raw-wired/2026-11-29T13.ndjson).
 4. Then, per the owner: external logger (PR #49) and automatic recovery (detect a hole, replay the
-   Pi's or the server's raw logs into it). Replay needs the mid-stream priming fix first
+   external logger's or the server's raw logs into it). Replay needs the mid-stream priming fix first
    (prime all non-energy properties, not only $description) for windows that do not start
    at a reconnect snapshot. Auto-recovery must also skip backlog bursts (stall-end
    timestamps) and start windows at reconnect snapshots, as done by hand here.
