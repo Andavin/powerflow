@@ -19,16 +19,18 @@ on:
   push:
     branches: [main]
     # The Go collector (collector/) and the raw MQTT logger (mqttlog/) each
-    # have their own CI and image; a change to either shouldn't rebuild the
-    # web image.
+    # have their own CI and image, and pi-logger/ is a compose stack for
+    # another machine; a change to any of them shouldn't rebuild the web image.
     paths-ignore:
       - "collector/**"
       - "mqttlog/**"
+      - "pi-logger/**"
   pull_request:
     branches: [main]
     paths-ignore:
       - "collector/**"
       - "mqttlog/**"
+      - "pi-logger/**"
   workflow_dispatch:
 
 env:
