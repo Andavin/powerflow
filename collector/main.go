@@ -16,7 +16,7 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
 
-const version = "5.0.0"
+const version = "5.1.0"
 
 // Watchdog: the SPAN panel publishes continuously (power flows roughly every
 // second), so a prolonged silence means the subscription has gone dead even if
@@ -41,6 +41,11 @@ type pendingWrite struct {
 }
 
 func main() {
+	// Subcommands (`span-collector replay ...`) run instead of the collector.
+	if code, ok := runSubcommand(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); ok {
+		os.Exit(code)
+	}
+
 	cfgPath := flag.String("config", "/config/config.yml", "path to YAML config file (optional; SPAN_* env vars override it)")
 	showVer := flag.Bool("version", false, "print version and exit")
 	initCfg := flag.Bool("init", false, "write a starter config file to -config and exit")
@@ -254,6 +259,25 @@ func flushBatch(batch []pendingWrite, qdb *QuestDBWriter, energy *EnergyTracker,
 		return
 	}
 
+	deltas := bufferBatch(batch, qdb, energy, state, strictSchema, pins, logger)
+
+	if err := qdb.Flush(); err != nil {
+		logger.Error("QuestDB flush failed", "error", err)
+	}
+
+	*count++
+	logger.Info("batch flushed",
+		"cycle", *count,
+		"updates", len(batch),
+		"deltas", deltas,
+	)
+}
+
+// bufferBatch writes one flush cycle's work into the writer's buffer without
+// sending it: each queued node snapshot, then the energy deltas computed from
+// current state. It returns the number of deltas. flushBatch sends after every
+// cycle; replay batches many cycles per request.
+func bufferBatch(batch []pendingWrite, qdb *QuestDBWriter, energy *EnergyTracker, state *State, strictSchema bool, pins map[string]bool, logger *slog.Logger) int {
 	for _, pw := range batch {
 		props := pw.props
 		described := state.IsDescribedNode(pw.nodeID)
@@ -267,17 +291,7 @@ func flushBatch(batch []pendingWrite, qdb *QuestDBWriter, energy *EnergyTracker,
 
 	deltas := energy.Process(state)
 	qdb.WriteEnergyDeltas(deltas)
-
-	if err := qdb.Flush(); err != nil {
-		logger.Error("QuestDB flush failed", "error", err)
-	}
-
-	*count++
-	logger.Info("batch flushed",
-		"cycle", *count,
-		"updates", len(batch),
-		"deltas", len(deltas),
-	)
+	return len(deltas)
 }
 
 // filterToAllowed drops properties a described node published that its
