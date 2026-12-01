@@ -195,6 +195,22 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 	}
 	qw.SetTableSuffix(opts.TableSuffix)
 
+	// stdin can only be read once, but the schema check and a re-pass read
+	// the sources again.
+	if opts.Write {
+		sources, cleanup, err := copyStdinSource(opts.Sources, stdin)
+		if err != nil {
+			return replaySummary{}, err
+		}
+		defer cleanup()
+		opts.Sources = sources
+	}
+
+	if opts.Write {
+		if err := checkSchema(cfg.Span, opts); err != nil {
+			return replaySummary{}, err
+		}
+	}
 	if opts.Write && opts.TableSuffix != "" {
 		if err := cloneStagingTables(qw, opts.TableSuffix); err != nil {
 			return replaySummary{}, err
@@ -204,16 +220,6 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 		if err := checkWindowEmpty(qw, cfg.Span.DeviceID, opts); err != nil {
 			return replaySummary{}, err
 		}
-	}
-
-	// stdin can only be read once, but a re-pass reads the sources again.
-	if opts.Write {
-		sources, cleanup, err := copyStdinSource(opts.Sources, stdin)
-		if err != nil {
-			return replaySummary{}, err
-		}
-		defer cleanup()
-		opts.Sources = sources
 	}
 
 	var sum replaySummary
@@ -229,6 +235,31 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 		}
 		logger.Warn("QuestDB rejected columns; replaying the window again without them", "pass", sum.Passes)
 	}
+}
+
+// checkSchema reads the sources once before anything is written and refuses
+// the write when a device sent data in the window with no $description before
+// or inside it. Those rows would land in unknown_topics or with guessed types,
+// and QuestDB has no row-level delete.
+func checkSchema(span SpanConfig, opts replayOptions) error {
+	cov := newSchemaCoverage(span.TopicPrefix)
+	reader := logReader{}
+	err := reader.each(opts.Sources, func(rec logRecord) error {
+		if rec.TS.Before(opts.To) {
+			cov.observe(rec.Topic, !rec.TS.Before(opts.From))
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if missing := cov.missing(); len(missing) > 0 {
+		return fmt.Errorf("%d device(s) sent data in the window with no $description before or inside it "+
+			"(%s), so their rows would be misrouted or mistyped. Add an earlier hour file holding their "+
+			"$description as the first source: logger 0.2.0+ copies it to the top of every file, older "+
+			"logs have it only after a logger reconnect", len(missing), strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 // checkWindowEmpty refuses a write into a window where any collector table

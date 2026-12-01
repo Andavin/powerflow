@@ -280,6 +280,26 @@ func TestReplayLogs_DescriptionsBeforeOrInsideTheWindowCount(t *testing.T) {
 	}
 }
 
+// Rows misrouted for lack of a schema can't be deleted from QuestDB, so a
+// write is refused up front, before any table is created or row sent, naming
+// the devices and how to supply their descriptions.
+func TestReplayLogs_WriteIsRefusedWhenDevicesHaveNoDescription(t *testing.T) {
+	srv, writes, execs := fakeQuestDB(t, fakeDB{})
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path,
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+	)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}, Write: true, TableSuffix: "_replay"}
+
+	_, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger())
+	if err == nil || !strings.Contains(err.Error(), "dev-1") || !strings.Contains(err.Error(), "$description") {
+		t.Fatalf("err = %v, want a refusal naming dev-1 and $description", err)
+	}
+	if len(writes()) != 0 || len(execs()) != 0 {
+		t.Errorf("refused write still reached QuestDB: %d writes, %d queries", len(writes()), len(execs()))
+	}
+}
+
 // With --write the rows are sent to QuestDB, still stamped with the logged time.
 func TestReplayLogs_WriteSendsRowsAtTheLoggedTime(t *testing.T) {
 	srv, writes, _ := fakeQuestDB(t, fakeDB{})
