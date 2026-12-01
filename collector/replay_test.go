@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -233,6 +234,27 @@ func TestReplayLogs_DryRunCountsRowsAndSendsNothing(t *testing.T) {
 	}
 	if body := sent(); body != "" {
 		t.Errorf("dry run sent data:\n%s", body)
+	}
+}
+
+// The panel only publishes $description when a client connects, so logs from
+// a long connection may hold none. Without it, circuits and lugs are routed to
+// unknown_topics with guessed types. The summary names every device that sent
+// data in the window with no description before or inside it.
+func TestReplayLogs_ReportsDevicesWithDataButNoDescription(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path,
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+		logRecord{TS: at("13:00:02"), Topic: "ebus/5/circuit-a/power/active-power", Payload: []byte("-40")},
+	)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}}
+
+	sum, err := replayLogs(testReplayConfig(t, "http://127.0.0.1:1"), opts, nil, testLogger())
+	if err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+	if want := []string{"circuit-a", "dev-1"}; !reflect.DeepEqual(sum.Undescribed, want) {
+		t.Errorf("Undescribed = %v, want %v", sum.Undescribed, want)
 	}
 }
 

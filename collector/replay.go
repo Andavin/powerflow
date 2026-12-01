@@ -35,6 +35,7 @@ type replayer struct {
 
 	primed  map[string][]byte // latest pre-window $description per topic
 	started bool              // first in-window message seen (primes applied)
+	schema  *schemaCoverage   // devices with window data but no $description
 
 	cov coverage // what of the window was actually replayed
 }
@@ -42,7 +43,7 @@ type replayer struct {
 func newReplayer(span SpanConfig, qdb *QuestDBWriter, from, to time.Time, flushEvery time.Duration, logger *slog.Logger) *replayer {
 	r := &replayer{from: from, to: to, flushEvery: flushEvery, logger: logger, qdb: qdb,
 		strictSchema: span.StrictSchema, pins: allPinnedColumns(),
-		nextFlush: from.Add(flushEvery)}
+		nextFlush: from.Add(flushEvery), schema: newSchemaCoverage(span.TopicPrefix)}
 	r.state = NewState(span.DeviceID, logger, span.parsedReadinessGrace)
 	r.state.SetClock(r.now)
 	r.energy = NewEnergyTracker(logger)
@@ -67,6 +68,7 @@ func (r *replayer) onUpdate(u UpdateResult) {
 // before it, the latest $description per device is kept for priming.
 func (r *replayer) handle(rec logRecord) error {
 	if rec.TS.Before(r.from) {
+		r.schema.observe(rec.Topic, false)
 		if strings.HasSuffix(rec.Topic, "/$description") {
 			if r.primed == nil {
 				r.primed = make(map[string][]byte)
@@ -78,6 +80,7 @@ func (r *replayer) handle(rec logRecord) error {
 	if !rec.TS.Before(r.to) {
 		return nil
 	}
+	r.schema.observe(rec.Topic, true)
 	if !r.started {
 		r.started = true
 		r.cov.First = rec.TS
@@ -163,6 +166,10 @@ type replaySummary struct {
 	Rows   map[string]int // rows per table, from the final pass
 	Passes int            // >1 when QuestDB rejected columns and the window was re-sent
 	Sent   int            // write requests that reached QuestDB, across passes
+
+	// Undescribed lists devices that sent data in the window with no
+	// $description before or inside it (their rows are misrouted or mistyped).
+	Undescribed []string
 }
 
 // sendBytes is how much buffered line protocol triggers a send (or, in a dry
@@ -389,6 +396,7 @@ func replayPass(cfg *Config, opts replayOptions, stdin io.Reader, qw *QuestDBWri
 	r.finish()
 	sum.Messages, sum.Malformed = reader.Lines-reader.Malformed, reader.Malformed
 	sum.coverage = r.cov
+	sum.Undescribed = r.schema.missing()
 	return drain()
 }
 
