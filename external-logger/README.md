@@ -98,7 +98,9 @@ curl -fsS --compressed -H "Authorization: Bearer $LOG_TOKEN" \
 ```
 
 Each file is the standard mqttlog format the collector's `replay` subcommand
-reads (see `collector/README.md`).
+reads (see `collector/README.md`). Every file starts with a copy of each
+device's latest `$description` (marked `"snapshot":true`), so any single hour
+can be replayed on its own.
 
 ## Storage
 
