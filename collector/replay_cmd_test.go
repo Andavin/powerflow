@@ -124,6 +124,11 @@ func TestReplayCommand_AllowOverlapFlagWritesDespiteExistingRows(t *testing.T) {
 	if code != 0 || len(writes()) != 1 {
 		t.Errorf("code = %d, writes = %d; want 0 and the row written. stderr:\n%s", code, len(writes()), stderr.String())
 	}
+	// Without a suffix the rows go to the collector's own tables, which may be
+	// a test database; "base" says which tables without implying production.
+	if !strings.Contains(stdout.String(), "written to QuestDB, base tables") {
+		t.Errorf("output should name the base tables:\n%s", stdout.String())
+	}
 }
 
 // A write the overlap guard refuses sends nothing, and the output must say so

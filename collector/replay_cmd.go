@@ -90,7 +90,7 @@ func runReplayCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) 
 // describe a run that did not finish; the reason is printed to stderr.
 func printReplaySummary(w io.Writer, opts replayOptions, sum replaySummary, err error) {
 	window := fmt.Sprintf("window    %s to %s\n", opts.From.Format(time.RFC3339Nano), opts.To.Format(time.RFC3339Nano))
-	target := "production tables"
+	target := "base tables"
 	if opts.TableSuffix != "" {
 		target = "staging tables (suffix " + opts.TableSuffix + ")"
 	}
