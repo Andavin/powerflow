@@ -327,6 +327,35 @@ func TestReplayLogs_RePassesWithLearnedQuarantineWhenQuestDBRejectsAColumn(t *te
 	assertRePassDelivered(t, sum, bodies())
 }
 
+// A healed rejection must not be judged again by a later drain that has
+// nothing to send. Here a mid-pass send (the buffer passed sendBytes) is
+// rejected for a column the quarantine learns, and the window's last record
+// queues nothing, so the final drain is empty. The replay must re-pass and
+// succeed, not fail on the earlier, already-healed rejection.
+func TestReplayLogs_EmptyFinalDrainDoesNotRejudgeAHealedRejection(t *testing.T) {
+	srv, bodies := postalCodeRejecter(t)
+	desc := mustMarshal(t, DeviceDescription{Nodes: map[string]NodeSchema{
+		"core": {Properties: map[string]PropertySchema{"voltage": {Datatype: "float"}, "postal-code": {Datatype: "string"}}},
+	}})
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path,
+		logRecord{TS: at("13:00:00"), Topic: "ebus/5/dev-1/$description", Payload: desc},
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/postal-code", Payload: []byte(strings.Repeat("5", sendBytes+1024))},
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+		logRecord{TS: at("13:00:06"), Topic: "ebus/5/dev-1/$state", Payload: []byte("ready")},
+	)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}, Write: true}
+
+	sum, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger())
+	if err != nil {
+		t.Fatalf("replayLogs: %v (requests: %d)", err, len(bodies()))
+	}
+	assertRePassDelivered(t, sum, bodies())
+	if sum.Sent != 2 {
+		t.Errorf("Sent = %d, want 2 (the rejected send and the re-pass)", sum.Sent)
+	}
+}
+
 // stdin can only be read once, so a written replay from "-" keeps a copy of
 // what it read; otherwise a re-pass would find stdin empty and the rejected
 // rows would never be delivered.

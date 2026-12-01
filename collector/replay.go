@@ -352,6 +352,11 @@ func replayPass(cfg *Config, opts replayOptions, stdin io.Reader, qw *QuestDBWri
 			qw.discardBuffer()
 			return nil
 		}
+		// Nothing buffered means nothing to send, and nothing to judge:
+		// qw.rejection still describes the previous send, which was handled.
+		if qw.buf.Len() == 0 {
+			return nil
+		}
 		before := qw.quarantineSize()
 		if err := qw.Flush(); err != nil {
 			return err
