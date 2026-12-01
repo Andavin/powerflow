@@ -189,8 +189,9 @@ What it guards against:
   `$description` from before `--from`.
 - **Rejected columns.** If QuestDB rejects a column, the window is replayed again
   without it (DEDUP makes re-sending idempotent). A rejection that dropping a
-  column can't fix (QuestDB names no column, or names one in `power_usage` or
-  `unknown_topics`, whose rows are always sent in full) fails the run.
+  column can't fix fails the run: QuestDB names no column, or names one that
+  is never dropped (any `power_usage` or `unknown_topics` column, whose rows
+  are always sent in full, or a tag such as `device_id` or `direction`).
 - **Stalls.** The summary's largest gap shows where the logger itself stalled.
   After a stall, the logger's backlog arrives stamped with the time the stall
   ended, so choose windows where the logger was healthy.

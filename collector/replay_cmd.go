@@ -30,7 +30,7 @@ func runReplayCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) 
 	from := fs.String("from", "", "start of the window, inclusive (RFC 3339, e.g. 2026-11-29T13:24:46Z)")
 	to := fs.String("to", "", "end of the window, exclusive (RFC 3339)")
 	write := fs.Bool("write", false, "insert into QuestDB (without it, a dry run that writes nothing)")
-	suffix := fs.String("table-suffix", "", "write to staging tables <table><suffix>, cloned from production, instead of production")
+	suffix := fs.String("table-suffix", "", "write to staging tables <table><suffix>, cloned from the base tables, instead of the base tables")
 	allowOverlap := fs.Bool("allow-overlap", false, "write even if the target tables already hold rows in the window")
 	qdbHost := fs.String("questdb-host", "", "QuestDB host (overrides the config)")
 	qdbPort := fs.Int("questdb-port", 0, "QuestDB HTTP port (overrides the config)")
@@ -98,8 +98,8 @@ func printReplaySummary(w io.Writer, opts replayOptions, sum replaySummary, err 
 		switch {
 		case opts.Write && sum.Sent > 0:
 			fmt.Fprintf(w, "write FAILED partway: rows already sent to QuestDB (%s) may have been written\n", target)
-			fmt.Fprintln(w, "re-run    the same command with --allow-overlap: DEDUP drops rows already written,")
-			fmt.Fprintln(w, "          and without it the overlap guard refuses the window they are now in")
+			fmt.Fprintln(w, "re-run    once the cause is fixed, with --allow-overlap: DEDUP drops rows already")
+			fmt.Fprintln(w, "          written, and without it the overlap guard refuses the window they are in")
 		case opts.Write:
 			fmt.Fprintln(w, "write FAILED: nothing was written to QuestDB")
 		default:
