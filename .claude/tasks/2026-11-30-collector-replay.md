@@ -93,6 +93,14 @@ but the collector stamps messages with arrival time, so it cannot backfill.
      touching QuestDB unless --allow-missing-schema. Probed: without the
      panel's own description NOTHING is written (readings wait in the
      pre-description buffer); without a child's, its rows go to unknown_topics.
+   - PR #51 review: fix first (a late in-window description passed the check;
+     broadcast/set/$name topics counted as data). Fixed test-first; re-check
+     said merge (real T08 alone refused, T08+T09 writes the full 70,143
+     circuit rows). Awaiting the owner's OK for an admin merge.
+     Follow-ups (rare, not in real logs): a cleared (empty) panel description
+     before the window still counts as described; child data before a late
+     panel description is collapsed but only flagged via the panel's own data
+     (fix: also flag any device's data before the panel's description).
    - The server's newest description is in 2026-11-29T13 (72 h retention =>
      gone ~2026-12-02 13:00Z). Restarting the server loggers on 0.2.0 makes
      them reconnect and copy descriptions into every file (needs owner OK).
