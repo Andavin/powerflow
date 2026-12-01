@@ -41,9 +41,18 @@ automatically with logging.
   capability on the binary, else "exec: operation not permitted").
 
 ## Next steps
-1. $description availability (pending the user's go-ahead): mqttlog writes
-   the latest retained snapshot at the top of every hour file, and replay
-   warns/fails when in-window nodes have no description. The server's newest
+1. $description availability:
+   - 🔄 PR #50 (feature/mqttlog-description-header, mqttlog 0.2.0): every new
+     hour file starts with the latest $description per topic, marked
+     "snapshot": true with "orig_ts" (user asked for it to be marked and
+     stored for each file). replay.py skips the copies. The collector's
+     replay needs no change (re-applying an identical description is a
+     no-op, like a live reconnect).
+   - After merge: bump this stack's MQTTLOG_TAG default to 0.2.0; restart
+     the server's loggers (with user approval) so they reconnect, learn the
+     descriptions and start copying them.
+   - Next PR: collector replay warns/fails when in-window nodes have no
+     description. The server's newest
    description is in 2026-11-29T13 (gone ~2026-12-02 13:00Z with 72 h
    retention unless the logger reconnects); a copy is in
    /opt/span-stats/recovery/2026-11-29/raw-wired/.
