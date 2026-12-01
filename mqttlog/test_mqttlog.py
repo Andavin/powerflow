@@ -132,6 +132,59 @@ def test_write_rotates_on_the_hour(tmp_path):
     assert (tmp_path / "2026-09-11T06.ndjson").exists()
 
 
+def read_records(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def test_a_new_hour_file_starts_with_the_last_description_seen(tmp_path):
+    """The panel only publishes $description on (re)connect, so an hour written
+    during a long connection had no schema and could not be replayed on its
+    own. Each new file now starts with a copy, marked as one, stamped with the
+    file's first time (so timestamps never go backwards) and carrying the time
+    the original was received."""
+    log = mqttlog.RollingLog(str(tmp_path), keep_hours=25)
+    log.write("2026-09-11T05:10:00.000000Z", "ebus/5/dev/$description", '{"nodes":{}}', retain=True)
+    log.write("2026-09-11T05:59:59.000000Z", "ebus/5/dev/core/voltage", "120")
+    log.write("2026-09-11T06:00:01.000000Z", "ebus/5/dev/core/voltage", "121")
+    log.close()
+
+    records = read_records(tmp_path / "2026-09-11T06.ndjson")
+    assert records[0] == {
+        "ts": "2026-09-11T06:00:01.000000Z", "topic": "ebus/5/dev/$description",
+        "payload": '{"nodes":{}}', "snapshot": True, "orig_ts": "2026-09-11T05:10:00.000000Z",
+    }
+    assert records[1] == {"ts": "2026-09-11T06:00:01.000000Z", "topic": "ebus/5/dev/core/voltage",
+                          "payload": "121"}
+    assert len(records) == 2
+
+
+def test_a_cleared_description_is_not_copied_into_later_files(tmp_path):
+    """An empty retained payload is MQTT's way of deleting a retained message:
+    the device is gone, so its old schema must not be carried forward."""
+    log = mqttlog.RollingLog(str(tmp_path), keep_hours=25)
+    log.write("2026-09-11T05:10:00.000000Z", "ebus/5/gone/$description", '{"nodes":{}}', retain=True)
+    log.write("2026-09-11T05:20:00.000000Z", "ebus/5/kept/$description", '{"nodes":{"a":{}}}', retain=True)
+    log.write("2026-09-11T05:30:00.000000Z", "ebus/5/gone/$description", "", retain=True)
+    log.write("2026-09-11T06:00:01.000000Z", "ebus/5/kept/core/voltage", "121")
+    log.close()
+
+    copies = [r["topic"] for r in read_records(tmp_path / "2026-09-11T06.ndjson") if r.get("snapshot")]
+    assert copies == ["ebus/5/kept/$description"]
+
+
+def test_a_binary_description_copy_keeps_its_encoding(tmp_path):
+    """A copy without "enc" would hand base64 text to a reader as if it were
+    the payload, and the schema would fail to parse."""
+    log = mqttlog.RollingLog(str(tmp_path), keep_hours=25)
+    log.write("2026-09-11T05:10:00.000000Z", "ebus/5/dev/$description", "AAEC", enc="base64")
+    log.write("2026-09-11T06:00:01.000000Z", "ebus/5/dev/core/voltage", "121")
+    log.close()
+
+    copy = read_records(tmp_path / "2026-09-11T06.ndjson")[0]
+    assert copy["snapshot"] is True
+    assert (copy["payload"], copy["enc"]) == ("AAEC", "base64")
+
+
 def test_every_record_is_flushed_immediately(tmp_path):
     """A SIGKILL must not lose buffered records."""
     log = mqttlog.RollingLog(str(tmp_path), keep_hours=2)

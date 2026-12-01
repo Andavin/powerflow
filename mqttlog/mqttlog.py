@@ -17,6 +17,14 @@ with two optional fields: "enc":"base64" when the payload is not valid UTF-8,
 and "qos"/"retain" when they differ from the 0/false default (this keeps the
 steady-state line size unchanged while preserving the information).
 
+Every new hour file starts with a copy of the latest $description seen on each
+topic, because the panel only publishes them on (re)connect and a file without
+one cannot be replayed on its own. Those lines are marked, and stamped with the
+file's first time so timestamps never go backwards:
+
+  {"ts":"...","topic":"ebus/5/.../$description","payload":"...",
+   "snapshot":true,"orig_ts":"<when the original was received>"}
+
 Durability: every message is flush()ed to the kernel immediately (so a SIGKILL
 or `docker kill` loses nothing) and fdatasync()ed at most once a second (so a
 power cut loses at most ~1s). See RollingLog.
@@ -53,7 +61,7 @@ from pathlib import Path
 import paho.mqtt.client as mqtt
 import yaml
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 # Only files this logger created are eligible for pruning. Anything else in
 # /log (e.g. a log salvaged from an incident and copied in for safekeeping) is
@@ -61,6 +69,9 @@ __version__ = "0.1.0"
 HOUR_FILE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}\.ndjson$")
 
 STATUS_FILENAME = ".status.json"
+
+# Homie publishes each device's schema on <device>/$description.
+DESCRIPTION_SUFFIX = "/$description"
 
 # The panel's broker ACL refuses "#", "+/#" and "$SYS/#" (SUBACK 0x80) but
 # grants "ebus/#". "ebus/#" is therefore the broadest filter actually available
@@ -213,6 +224,9 @@ class RollingLog:
         self._cur_path: Path | None = None
         self._dirty = False
         self._last_sync = 0.0
+        # Latest $description record per topic, copied to the top of every new
+        # hour file (see _write_descriptions).
+        self._descriptions: dict[str, dict] = {}
 
     # -- writing ------------------------------------------------------------
 
@@ -236,13 +250,39 @@ class RollingLog:
             hour = ts[:13]  # "YYYY-MM-DDTHH"
             if hour != self._cur_hour or self._fh is None:
                 self._rotate(hour)
+                self._write_descriptions(ts)
             self._fh.write(line)
+            if topic.endswith(DESCRIPTION_SUFFIX):
+                if payload:
+                    self._descriptions[topic] = rec
+                else:
+                    # An empty retained payload deletes the retained message:
+                    # the device is gone, so stop carrying its schema forward.
+                    self._descriptions.pop(topic, None)
             # Hand every record to the kernel immediately: cheap, and it means
             # a SIGKILL/`docker kill` loses nothing. Durability against power
             # loss is the separate, batched fdatasync below.
             self._fh.flush()
             self._dirty = True
         return len(line.encode("utf-8"))
+
+    def _write_descriptions(self, ts: str) -> None:
+        """Start the file just opened with the latest $description per topic.
+
+        The panel publishes $description (retained) only when a client
+        connects, so without this an hour written during a long connection
+        holds no schema and cannot be replayed on its own. Each copy is marked
+        "snapshot": true, stamped ts (the first record's time, so timestamps
+        never go backwards), and keeps the original receive time in "orig_ts".
+        """
+        for topic in sorted(self._descriptions):
+            orig = self._descriptions[topic]
+            rec = {"ts": ts, "topic": topic, "payload": orig["payload"]}
+            if "enc" in orig:
+                rec["enc"] = orig["enc"]
+            rec["snapshot"] = True
+            rec["orig_ts"] = orig["ts"]
+            self._fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
 
     def _rotate(self, hour: str) -> None:
         with self._lock:

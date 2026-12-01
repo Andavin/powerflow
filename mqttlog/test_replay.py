@@ -215,6 +215,21 @@ def test_records_without_a_topic_are_skipped(tmp_path):
     assert stats.no_topic == 1
 
 
+def test_description_copies_are_not_republished(tmp_path):
+    """The logger starts each hour file with copies of earlier $description
+    messages ("snapshot": true). They were not received at that time, so
+    republishing them would send messages the panel never sent then."""
+    write_log(tmp_path, "2026-09-11T06", [
+        rec("2026-09-11T06:00:00.0Z", topic="ebus/5/dev/$description", payload="{}",
+            snapshot=True, orig_ts="2026-09-11T05:10:00.0Z"),
+        rec("2026-09-11T06:00:00.0Z", topic="ebus/5/dev/core/voltage", payload="121"),
+    ])
+    stats = replay.ReadStats()
+    topics = [m[1] for m in replay.iter_messages(str(tmp_path), stats=stats)]
+    assert topics == ["ebus/5/dev/core/voltage"]
+    assert stats.snapshots == 1
+
+
 def test_base64_payloads_are_decoded_back_to_bytes(tmp_path):
     """#12: a base64 payload must be republished as the original bytes."""
     raw = b"\xff\xfe\x00"
