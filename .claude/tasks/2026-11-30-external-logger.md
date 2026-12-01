@@ -7,11 +7,11 @@ to recover data lost when the server or its loggers are down, then merges
 automatically with logging.
 
 ## Progress
-- 🔄 PR #47 (collector `replay` subcommand) — independent review said "fix
-  first": a replay can lose rows QuestDB keeps rejecting (quarantine didn't
-  grow, rejection named a column, e.g. power_usage/unknown_topics which skip
-  dropQuarantined) and still exit 0; and the summary prints "written to
-  QuestDB, production tables" on failure. Fix both test-first, then merge.
+- ✅ PR #47 (collector `replay` subcommand) merged 2026-12-01 (admin merge
+  approved by the user: main requires one review and the author can't
+  approve). Two independent reviews' fixes landed first. Collector 5.1.0
+  published for amd64 + arm64; production runs :latest and picks it up on its
+  next restart (no live-path changes in 5.1.0).
 - 🔄 PR #49 (feature/external-logger; #48 was the same work, closed by the branch rename): `external-logger/` compose stack.
   - logger: ghcr.io/andavin/powerflow-mqttlog:0.1.0 (amd64 + arm64),
     KEEP_HOURS=720, MAX_TOTAL_BYTES=12 GiB, FSYNC_SECS=30,
@@ -41,7 +41,12 @@ automatically with logging.
   capability on the binary, else "exec: operation not permitted").
 
 ## Next steps
-1. Fix PR #47 review findings, merge, post-merge cleanup.
+1. $description availability (pending the user's go-ahead): mqttlog writes
+   the latest retained snapshot at the top of every hour file, and replay
+   warns/fails when in-window nodes have no description. The server's newest
+   description is in 2026-11-29T13 (gone ~2026-12-02 13:00Z with 72 h
+   retention unless the logger reconnects); a copy is in
+   /opt/span-stats/recovery/2026-11-29/raw-wired/.
 2. Replay tool: `http://` sources (listing + hour files), carry forward each
    property's last value before the window, skip backlog bursts, "base
    tables" wording.
