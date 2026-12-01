@@ -32,11 +32,15 @@ Nothing on the external machine pushes anything: the server asks, it answers.
 3. **Fill in `.env`**: `cp .env.example .env`, then set the panel's hostname
    and address, the MQTT username and password (same as the server's
    `config/config.yml`), a token from `openssl rand -hex 32`, and the server's
-   address in `ALLOWED_IPS`. Keep `chmod 600 .env`.
+   IPv4 address in `ALLOWED_IPS`. Keep `chmod 600 .env`. The server must
+   connect over IPv4: Docker hands IPv6 and localhost connections to Caddy as
+   its own gateway address, so never add the Docker subnet or a broad private
+   range to `ALLOWED_IPS`.
 4. **Copy the panel CA** from the server's `config/ca.pem` to `./ca.pem`.
 5. **Clock**: if the machine has no battery-backed clock, see below.
 6. **Start it**: `docker compose up -d`, then `docker compose ps`. Both
-   services turn `healthy` within about a minute.
+   services turn `healthy` within about a minute once the logger reaches the
+   panel. Compose refuses to start if `ca.pem` is missing.
 
 `.env` and `ca.pem` are git-ignored; never commit them.
 
@@ -55,9 +59,13 @@ printf '[Unit]\nAfter=time-sync.target\nWants=time-sync.target\n' |
 sudo systemctl daemon-reload
 ```
 
-Docker then starts only once the clock is synced. Point `systemd-timesyncd`
-at a LAN time source (e.g. your router, `NTP=` in `/etc/systemd/timesyncd.conf`)
-so an internet outage at boot does not hold up logging.
+Docker then starts only once the clock is synced. There is deliberately no
+time limit: if no time source answers, the logger waits rather than record
+with wrong timestamps, so after a power cut with the internet also down it
+records nothing until a time source is reachable. To avoid that, point
+`systemd-timesyncd` at a time source on your LAN (`NTP=` in
+`/etc/systemd/timesyncd.conf`) and confirm it answers with
+`timedatectl timesync-status`; many consumer routers do not serve NTP.
 
 ## Checking it
 

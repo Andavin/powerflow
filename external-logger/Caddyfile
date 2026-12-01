@@ -42,8 +42,10 @@
 			file_server
 		}
 
-		# Listing of what is on disk: JSON when the request sends
-		# "Accept: application/json", HTML in a browser.
+		# Listing of what is on disk, as JSON when the request sends
+		# "Accept: application/json". (A browser can't send the token, so
+		# there is no HTML view in practice.) Only the files matched above
+		# can be fetched.
 		handle / {
 			file_server browse
 		}
