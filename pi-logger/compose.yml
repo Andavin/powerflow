@@ -1,8 +1,13 @@
 # SPAN raw-MQTT logger for a second machine on the panel's network (a
-# Raspberry Pi, or any Docker host).
+# Raspberry Pi, or any Docker host). Two services share one volume:
 #
 #   logger  the same image as the server's loggers: subscribes to the panel
 #           and writes every message to hourly NDJSON files
+#   files   Caddy, mounting those files read-only and serving them to the
+#           server, which pulls whatever it is missing
+#
+# Nothing here pushes: the server asks, this machine answers. Setup and
+# checks are in README.md.
 
 name: span-pi-logger
 
@@ -47,6 +52,35 @@ services:
     read_only: true
     tmpfs: ["/tmp"]
     mem_limit: 128m
+
+  files:
+    image: caddy:${CADDY_TAG:-2.10-alpine}
+    restart: unless-stopped
+    # Deliberately no depends_on: either service keeps working without the other.
+    ports:
+      - "${LISTEN_PORT:-8080}:8080"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - logs:/log:ro
+    environment:
+      LOG_TOKEN: ${LOG_TOKEN:?set LOG_TOKEN in .env (openssl rand -hex 32)}
+      ALLOWED_IPS: ${ALLOWED_IPS:?set ALLOWED_IPS in .env}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: *logging
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    # The image's caddy binary carries this file capability, and the kernel
+    # refuses to run it when the capability is unavailable ("exec: operation
+    # not permitted"). It only allows binding ports below 1024.
+    cap_add: ["NET_BIND_SERVICE"]
+    read_only: true
+    tmpfs: ["/data", "/config"]
+    mem_limit: 64m
 
 volumes:
   logs:

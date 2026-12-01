@@ -1,0 +1,53 @@
+# Read-only HTTP access to the logger's hour files, so the server's recovery
+# job can pull what it is missing. A request must come from an allowed address
+# AND carry the shared token; anything else is refused. Only hour files, the
+# logger's status file and the directory listing are ever served.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:8080 {
+	# One JSON access-log line per request (docker compose logs files).
+	# Caddy redacts the Authorization header, so the token never lands here.
+	log {
+		output stdout
+	}
+
+	root * /log
+
+	# route keeps these in the written order: checks first, then serving.
+	route {
+		# Container healthcheck. Answers only to the container itself.
+		@health {
+			path /healthz
+			remote_ip 127.0.0.1 ::1
+		}
+		log_skip @health
+		respond @health "ok" 200
+
+		@foreign not remote_ip {$ALLOWED_IPS}
+		respond @foreign 403
+
+		@unauthorized not header Authorization "Bearer {$LOG_TOKEN}"
+		respond @unauthorized 401
+
+		# Hour files (plain, or gzipped once the logger compresses closed
+		# hours) and the logger's status file. Compressed in transit.
+		@logfile path_regexp ^/(\d{4}-\d{2}-\d{2}T\d{2}\.ndjson(\.gz)?|\.status\.json)$
+		handle @logfile {
+			header Cache-Control no-cache
+			encode zstd gzip
+			file_server
+		}
+
+		# Listing of what is on disk: JSON when the request sends
+		# "Accept: application/json", HTML in a browser.
+		handle / {
+			file_server browse
+		}
+
+		respond 404
+	}
+}
