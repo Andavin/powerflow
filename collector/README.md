@@ -192,12 +192,14 @@ What it guards against:
   rows, and names the tables. Replayed rows carry the logger's receive time, not
   the collector's, so they would sit beside existing rows rather than replace them.
 - **Missing schema.** A window that starts mid-stream is primed with the latest
-  `$description` from before `--from`. A device that sent data with no
-  description before or in the window is named in the summary, and `--write`
-  refuses before touching QuestDB: without the panel's description its readings
-  are not written at all, and another device's rows land in `unknown_topics`.
-  Logs older than mqttlog 0.2.0 hold descriptions only after a logger reconnect,
-  so give such a file as the first source.
+  `$description` from before `--from`. A device that sent data in the window
+  before its description was known (allowing 1 s for a reconnect burst) is named
+  in the summary, and `--write` refuses before touching QuestDB. Until the
+  panel's description arrives, every reading waits in a buffer and collapses
+  into one row per node when it lands, or is lost if it never does; with the
+  panel described, a device lacking its own lands in `unknown_topics`. Logs older
+  than mqttlog 0.2.0 hold descriptions only after a logger reconnect, so give an
+  earlier file that has them as the first source.
 - **Rejected columns.** If QuestDB rejects a column, the window is replayed again
   without it (DEDUP makes re-sending idempotent). A rejection that dropping a
   column can't fix fails the run: QuestDB names no column, or names one that

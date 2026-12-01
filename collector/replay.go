@@ -149,9 +149,9 @@ type replayOptions struct {
 	// different timestamps.
 	AllowOverlap bool
 
-	// AllowMissingSchema writes even if devices sent data in the window with
-	// no $description. Off by default: the panel's readings are not written
-	// without its description, and other devices' rows land in unknown_topics.
+	// AllowMissingSchema writes even if devices sent data in the window
+	// before their $description was known. Off by default: those readings are
+	// lost or misrouted (see checkSchema).
 	AllowMissingSchema bool
 }
 
@@ -173,9 +173,8 @@ type replaySummary struct {
 	Passes int            // >1 when QuestDB rejected columns and the window was re-sent
 	Sent   int            // write requests that reached QuestDB, across passes
 
-	// Undescribed lists devices that sent data in the window with no
-	// $description before or inside it: the panel's readings are then not
-	// written, and other devices' rows land in unknown_topics.
+	// Undescribed lists devices that sent data in the window before their
+	// $description was known (see checkSchema for what that costs).
 	Undescribed []string
 }
 
@@ -248,10 +247,12 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 var errPastWindow = errors.New("past the replay window")
 
 // checkSchema reads the sources once before anything is written and refuses
-// the write when a device sent data in the window with no $description before
-// or inside it. Without the panel's own description nothing is written (its
-// readings wait for a schema that never comes); without a child device's, its
-// rows land in unknown_topics. QuestDB has no row-level delete.
+// the write when a device sent data in the window before its $description was
+// known. Until the panel's own description arrives, every reading (any
+// device's) waits in the pre-description buffer and collapses into one row per
+// node when it lands, or is never written if it doesn't; with the panel
+// described, a child device without one has its rows land in unknown_topics.
+// QuestDB has no row-level delete.
 func checkSchema(span SpanConfig, opts replayOptions) error {
 	cov := newSchemaCoverage(span.TopicPrefix)
 	reader := logReader{}
@@ -266,9 +267,9 @@ func checkSchema(span SpanConfig, opts replayOptions) error {
 		return err
 	}
 	if missing := cov.missing(); len(missing) > 0 {
-		return fmt.Errorf("%d device(s) sent data in the window with no $description before or inside it "+
-			"(%s): the panel's readings are not written without its description, and other devices' "+
-			"rows land in unknown_topics. Add an earlier hour file holding their "+
+		return fmt.Errorf("%d device(s) sent data in the window before their $description was known "+
+			"(%s): without the panel's description readings are held back and lost, and with it a "+
+			"device lacking its own lands in unknown_topics. Add an earlier hour file holding their "+
 			"$description as the first source: logger 0.2.0+ copies it to the top of every file, older "+
 			"logs have it only after a logger reconnect. To write them anyway, pass --allow-missing-schema", len(missing), strings.Join(missing, ", "))
 	}

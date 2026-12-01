@@ -33,7 +33,7 @@ func runReplayCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) 
 	write := fs.Bool("write", false, "insert into QuestDB (without it, a dry run that writes nothing)")
 	suffix := fs.String("table-suffix", "", "write to staging tables <table><suffix>, cloned from the base tables, instead of the base tables")
 	allowOverlap := fs.Bool("allow-overlap", false, "write even if the target tables already hold rows in the window")
-	allowMissingSchema := fs.Bool("allow-missing-schema", false, "write even if devices sent data with no $description (their rows are dropped or land in unknown_topics)")
+	allowMissingSchema := fs.Bool("allow-missing-schema", false, "write even if devices sent data before their $description was known (those readings are lost or misrouted)")
 	qdbHost := fs.String("questdb-host", "", "QuestDB host (overrides the config)")
 	qdbPort := fs.Int("questdb-port", 0, "QuestDB HTTP port (overrides the config)")
 	if err := fs.Parse(args); err != nil {
@@ -134,10 +134,10 @@ func printReplaySummary(w io.Writer, opts replayOptions, sum replaySummary, err 
 		fmt.Fprintf(w, "rows      %-28s %d rows\n", t, sum.Rows[t])
 	}
 	if len(sum.Undescribed) > 0 {
-		fmt.Fprintf(w, "no schema %d device(s) sent data with no $description before or in the window: %s\n",
+		fmt.Fprintf(w, "no schema %d device(s) sent data before their $description was known: %s\n",
 			len(sum.Undescribed), strings.Join(sum.Undescribed, ", "))
-		fmt.Fprintln(w, "          the panel's readings are not written without one, and other devices' rows")
-		fmt.Fprintln(w, "          land in unknown_topics; add an earlier hour file holding them as the first source")
+		fmt.Fprintln(w, "          without the panel's, readings are held back and lost; with it, a device lacking")
+		fmt.Fprintln(w, "          its own lands in unknown_topics. Add an earlier hour file holding them, first")
 	}
 	if sum.Passes > 1 {
 		fmt.Fprintf(w, "passes    %d (QuestDB rejected columns; the window was re-sent without them)\n", sum.Passes)
