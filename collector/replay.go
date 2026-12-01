@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -243,6 +244,9 @@ func replayLogs(cfg *Config, opts replayOptions, stdin io.Reader, logger *slog.L
 	}
 }
 
+// errPastWindow stops checkSchema's read at the first record past --to.
+var errPastWindow = errors.New("past the replay window")
+
 // checkSchema reads the sources once before anything is written and refuses
 // the write when a device sent data in the window with no $description before
 // or inside it. Without the panel's own description nothing is written (its
@@ -252,12 +256,13 @@ func checkSchema(span SpanConfig, opts replayOptions) error {
 	cov := newSchemaCoverage(span.TopicPrefix)
 	reader := logReader{}
 	err := reader.each(opts.Sources, func(rec logRecord) error {
-		if rec.TS.Before(opts.To) {
-			cov.observe(rec.Topic, rec.TS, !rec.TS.Before(opts.From))
+		if !rec.TS.Before(opts.To) {
+			return errPastWindow // records are in time order: nothing later matters
 		}
+		cov.observe(rec.Topic, rec.TS, !rec.TS.Before(opts.From))
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errPastWindow) {
 		return err
 	}
 	if missing := cov.missing(); len(missing) > 0 {
