@@ -280,6 +280,29 @@ func TestReplayLogs_DescriptionsBeforeOrInsideTheWindowCount(t *testing.T) {
 	}
 }
 
+// A description that only arrives late in the window (a pre-0.2.0 logger's
+// reconnect) is too late: until then every reading waits in the
+// pre-description buffer and collapses into one row per node when it lands.
+// The real 2026-11-29T08 file lost 57 minutes this way, so the device is
+// reported even though a description eventually appears.
+func TestReplayLogs_ReportsADescriptionThatArrivesLongAfterTheData(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path,
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+		logRecord{TS: at("13:10:00"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.7")},
+		logRecord{TS: at("13:30:00"), Topic: "ebus/5/dev-1/$description", Payload: coreDescription(t)},
+	)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}}
+
+	sum, err := replayLogs(testReplayConfig(t, "http://127.0.0.1:1"), opts, nil, testLogger())
+	if err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+	if want := []string{"dev-1"}; !reflect.DeepEqual(sum.Undescribed, want) {
+		t.Errorf("Undescribed = %v, want %v", sum.Undescribed, want)
+	}
+}
+
 // Rows misrouted for lack of a schema can't be deleted from QuestDB, so a
 // write is refused up front, before any table is created or row sent, naming
 // the devices and how to supply their descriptions.

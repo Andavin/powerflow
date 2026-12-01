@@ -3,26 +3,30 @@ package main
 import (
 	"sort"
 	"strings"
+	"time"
 )
 
-// schemaCoverage records which devices sent data in the replay window without
-// any $description, before or inside the window, to say what they are. The
-// panel only publishes $description when a client connects, so logs from a
-// long connection may hold none. Replayed without one, the panel's readings
-// are never written (they wait for a schema), and a child device's rows land
-// in unknown_topics.
+// schemaCoverage records which devices sent data in the replay window before
+// any $description said what they are. The panel only publishes $description
+// when a client connects, so logs from a long connection may hold none, or
+// only one that arrives late (a logger reconnect). Until it arrives, every
+// reading waits in the pre-description buffer and collapses into a single row
+// per node when it lands; with none at all the panel's readings are never
+// written, and with the panel described a child device's rows land in
+// unknown_topics.
 type schemaCoverage struct {
-	parent    string          // "<topic_prefix>/", the level above every device
-	described map[string]bool // devices with a $description seen so far
-	data      map[string]bool // devices that sent property data in the window
+	parent    string               // "<topic_prefix>/", the level above every device
+	described map[string]time.Time // first $description per device
+	firstData map[string]time.Time // first property data per device in the window
 }
 
 func newSchemaCoverage(topicPrefix string) *schemaCoverage {
-	return &schemaCoverage{parent: topicPrefix + "/", described: map[string]bool{}, data: map[string]bool{}}
+	return &schemaCoverage{parent: topicPrefix + "/",
+		described: map[string]time.Time{}, firstData: map[string]time.Time{}}
 }
 
 // observe notes one logged message, from before the window or inside it.
-func (s *schemaCoverage) observe(topic string, inWindow bool) {
+func (s *schemaCoverage) observe(topic string, ts time.Time, inWindow bool) {
 	rest, ok := strings.CutPrefix(topic, s.parent)
 	if !ok {
 		return
@@ -33,18 +37,22 @@ func (s *schemaCoverage) observe(topic string, inWindow bool) {
 	}
 	switch {
 	case sub == "$description":
-		s.described[device] = true
+		if _, seen := s.described[device]; !seen {
+			s.described[device] = ts
+		}
 	case inWindow && !strings.HasPrefix(sub, "$"):
-		s.data[device] = true
+		if _, seen := s.firstData[device]; !seen {
+			s.firstData[device] = ts
+		}
 	}
 }
 
-// missing lists, sorted, the devices that sent data in the window but never a
-// $description.
+// missing lists, sorted, the devices whose first data in the window came
+// before any $description for them.
 func (s *schemaCoverage) missing() []string {
 	var out []string
-	for device := range s.data {
-		if !s.described[device] {
+	for device, data := range s.firstData {
+		if desc, ok := s.described[device]; !ok || desc.After(data) {
 			out = append(out, device)
 		}
 	}

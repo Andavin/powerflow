@@ -68,7 +68,7 @@ func (r *replayer) onUpdate(u UpdateResult) {
 // before it, the latest $description per device is kept for priming.
 func (r *replayer) handle(rec logRecord) error {
 	if rec.TS.Before(r.from) {
-		r.schema.observe(rec.Topic, false)
+		r.schema.observe(rec.Topic, rec.TS, false)
 		if strings.HasSuffix(rec.Topic, "/$description") {
 			if r.primed == nil {
 				r.primed = make(map[string][]byte)
@@ -80,7 +80,7 @@ func (r *replayer) handle(rec logRecord) error {
 	if !rec.TS.Before(r.to) {
 		return nil
 	}
-	r.schema.observe(rec.Topic, true)
+	r.schema.observe(rec.Topic, rec.TS, true)
 	if !r.started {
 		r.started = true
 		r.cov.First = rec.TS
@@ -253,7 +253,7 @@ func checkSchema(span SpanConfig, opts replayOptions) error {
 	reader := logReader{}
 	err := reader.each(opts.Sources, func(rec logRecord) error {
 		if rec.TS.Before(opts.To) {
-			cov.observe(rec.Topic, !rec.TS.Before(opts.From))
+			cov.observe(rec.Topic, rec.TS, !rec.TS.Before(opts.From))
 		}
 		return nil
 	})
