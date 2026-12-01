@@ -1,0 +1,52 @@
+# SPAN raw-MQTT logger for a second machine on the panel's network (a
+# Raspberry Pi, or any Docker host).
+#
+#   logger  the same image as the server's loggers: subscribes to the panel
+#           and writes every message to hourly NDJSON files
+
+name: span-pi-logger
+
+services:
+  logger:
+    image: ghcr.io/andavin/powerflow-mqttlog:${MQTTLOG_TAG:-0.1.0}
+    restart: unless-stopped
+    volumes:
+      - ./ca.pem:/config/ca.pem:ro
+      # Named volume, so it lives under /var/lib/docker on the SD card. Never
+      # point it at /tmp: on Raspberry Pi OS that is RAM and is lost on reboot.
+      - logs:/log
+    environment:
+      SPAN_MQTT_SERVER: ${PANEL_HOST:?set PANEL_HOST in .env}
+      SPAN_MQTT_PORT: "8883"
+      SPAN_MQTT_USERNAME: ${SPAN_MQTT_USERNAME:?set SPAN_MQTT_USERNAME in .env}
+      SPAN_MQTT_PASSWORD: ${SPAN_MQTT_PASSWORD:?set SPAN_MQTT_PASSWORD in .env}
+      SPAN_MQTT_CA_CERT: /config/ca.pem
+      # MUST differ from every other client on the panel's broker (the server
+      # uses span-mqttlog-01 and span-mqttlog-wifi): a duplicate id makes the
+      # broker evict the other client and the two fight in a reconnect loop.
+      MQTT_CLIENT_ID: span-mqttlog-pi
+      # 30 days. An hour is ~12-15 MB uncompressed (~300 MB a day), so this is
+      # about 9 GB; the byte cap below is a backstop, not the usual limit.
+      KEEP_HOURS: "720"
+      MAX_TOTAL_BYTES: "12884901888" # 12 GiB
+      # Sync to the card every 30 s instead of every second, to spare the SD
+      # card. Each message still reaches the kernel immediately, so only a
+      # power cut (not a crash or restart) can lose up to the last 30 s.
+      FSYNC_SECS: "30"
+    extra_hosts:
+      - "${PANEL_HOST}:${PANEL_IP:?set PANEL_IP in .env}"
+    # Healthcheck comes from the image: red when nothing has been written
+    # recently, not merely when the process has died.
+    logging: &logging
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    mem_limit: 128m
+
+volumes:
+  logs:
