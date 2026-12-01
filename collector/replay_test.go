@@ -303,6 +303,29 @@ func TestReplayLogs_ReportsADescriptionThatArrivesLongAfterTheData(t *testing.T)
 	}
 }
 
+// On a logger reconnect the broker sends every retained message at once, and
+// a device's values can land a few microseconds before its $description (22 µs
+// in the real 2026-11-29T08 file). Nothing is lost in that case, so it isn't
+// reported.
+func TestReplayLogs_ToleratesDataJustAheadOfTheDescriptionInAReconnectBurst(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	burst := at("13:00:01")
+	writeLog(t, path,
+		logRecord{TS: burst, Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+		logRecord{TS: burst.Add(22 * time.Microsecond), Topic: "ebus/5/dev-1/$description", Payload: coreDescription(t)},
+		logRecord{TS: at("13:00:10"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.7")},
+	)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}}
+
+	sum, err := replayLogs(testReplayConfig(t, "http://127.0.0.1:1"), opts, nil, testLogger())
+	if err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+	if len(sum.Undescribed) != 0 {
+		t.Errorf("Undescribed = %v, want none", sum.Undescribed)
+	}
+}
+
 // Rows misrouted for lack of a schema can't be deleted from QuestDB, so a
 // write is refused up front, before any table is created or row sent, naming
 // the devices and how to supply their descriptions.

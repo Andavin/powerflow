@@ -6,6 +6,12 @@ import (
 	"time"
 )
 
+// describeTolerance is how far a device's first data may precede its
+// $description without being flagged. On a logger reconnect the broker sends
+// every retained message in one burst (milliseconds), and a device's values can
+// land just ahead of its description; at most this much is collapsed.
+const describeTolerance = time.Second
+
 // schemaCoverage records which devices sent data in the replay window before
 // any $description said what they are. The panel only publishes $description
 // when a client connects, so logs from a long connection may hold none, or
@@ -47,12 +53,12 @@ func (s *schemaCoverage) observe(topic string, ts time.Time, inWindow bool) {
 	}
 }
 
-// missing lists, sorted, the devices whose first data in the window came
-// before any $description for them.
+// missing lists, sorted, the devices whose first data in the window came more
+// than describeTolerance before any $description for them.
 func (s *schemaCoverage) missing() []string {
 	var out []string
 	for device, data := range s.firstData {
-		if desc, ok := s.described[device]; !ok || desc.After(data) {
+		if desc, ok := s.described[device]; !ok || desc.Sub(data) > describeTolerance {
 			out = append(out, device)
 		}
 	}
