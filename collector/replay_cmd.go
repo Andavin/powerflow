@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -131,6 +132,12 @@ func printReplaySummary(w io.Writer, opts replayOptions, sum replaySummary, err 
 	sort.Strings(tables)
 	for _, t := range tables {
 		fmt.Fprintf(w, "rows      %-28s %d rows\n", t, sum.Rows[t])
+	}
+	if len(sum.Undescribed) > 0 {
+		fmt.Fprintf(w, "no schema %d device(s) sent data with no $description before or in the window: %s\n",
+			len(sum.Undescribed), strings.Join(sum.Undescribed, ", "))
+		fmt.Fprintln(w, "          the panel's readings are not written without one, and other devices' rows")
+		fmt.Fprintln(w, "          land in unknown_topics; add an earlier hour file holding them as the first source")
 	}
 	if sum.Passes > 1 {
 		fmt.Fprintf(w, "passes    %d (QuestDB rejected columns; the window was re-sent without them)\n", sum.Passes)

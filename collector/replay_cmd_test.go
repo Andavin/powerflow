@@ -212,3 +212,22 @@ func TestReplayCommand_AllowMissingSchemaFlagWritesAnyway(t *testing.T) {
 		t.Errorf("with the flag: code = %d, writes = %d; want 0 and rows written. stderr:\n%s", code, len(writes()), stderr.String())
 	}
 }
+
+// A dry run is how a replay is checked before writing, so its summary warns
+// about devices with no $description, names them, and says what that means.
+func TestReplayCommand_DryRunWarnsAboutDevicesWithNoDescription(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path, logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")})
+	var stdout, stderr bytes.Buffer
+	code := runReplayCommand([]string{"--config", replayConfigFile(t),
+		"--from", "2026-11-29T13:00:00Z", "--to", "2026-11-29T14:00:00Z", path}, nil, &stdout, &stderr)
+
+	if code != 0 {
+		t.Fatalf("code = %d, stderr:\n%s", code, stderr.String())
+	}
+	for _, want := range []string{"no schema", "dev-1", "$description"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("summary should contain %q:\n%s", want, stdout.String())
+		}
+	}
+}
