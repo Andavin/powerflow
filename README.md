@@ -179,7 +179,7 @@ collector/        Go service: subscribes to the panel's MQTT feed and writes
                   Dockerfile, and CI (.github/workflows/collector-ci.yml).
 mqttlog/          Python raw-MQTT logger: keeps the panel's message stream as
                   hourly NDJSON files so outages can be replayed.
-pi-logger/        Compose stack for a second logger on a Raspberry Pi, serving
+external-logger/  Compose stack for a second logger on another machine, serving
                   its files read-only to the server. Has its own README.
 compose.yml       Full-stack deployment: QuestDB + collector + web app.
 config/            Shared stack config mounted into both apps at /config

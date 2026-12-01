@@ -2,12 +2,12 @@
 # Checks the file server's access rules over the network, from the machine
 # that will pull the logs.
 #
-#   LOG_TOKEN=<token> ./smoke-test.sh http://<pi-address>:8080
+#   LOG_TOKEN=<token> ./smoke-test.sh http://<logger-address>:8080
 #
 # Run from an address NOT in ALLOWED_IPS with --outside to check that every
 # request is refused there, token or not:
 #
-#   LOG_TOKEN=<token> ./smoke-test.sh --outside http://<pi-address>:8080
+#   LOG_TOKEN=<token> ./smoke-test.sh --outside http://<logger-address>:8080
 #
 # Exits non-zero if any check fails. Needs only sh and curl.
 set -u
@@ -16,7 +16,7 @@ outside=0
 if [ "${1:-}" = "--outside" ]; then outside=1; shift; fi
 base=${1:?usage: LOG_TOKEN=<token> $0 [--outside] http://<host>:<port>}
 base=${base%/}
-: "${LOG_TOKEN:?set LOG_TOKEN to the token from .env on the Pi}"
+: "${LOG_TOKEN:?set LOG_TOKEN to the token from the external logger .env}"
 
 failures=0
 

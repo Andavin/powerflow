@@ -1,39 +1,40 @@
-# Pi logger
+# External logger
 
-A second raw-MQTT logger for the SPAN panel, on a separate machine (built for
-a Raspberry Pi 3B, works on any 64-bit Docker host on the panel's network). If
-the server goes down, this machine keeps recording, and the server pulls the
-missing hours back afterwards and replays them into QuestDB.
+A second raw-MQTT logger for the SPAN panel, on a machine other than the
+server: a small board, a spare PC, anything that runs Docker (amd64 or arm64)
+and can reach the panel. If the server goes down, this machine keeps
+recording, and the server pulls the missing hours back afterwards and replays
+them into QuestDB.
 
 ```
  SPAN panel ──MQTT──▶ logger ──▶ [logs volume] ──read-only──▶ files (Caddy) ◀──HTTP── server
-                     (Pi)                                     (Pi)                   pulls
+                      └──────────── external machine ──────────────┘                  pulls
 ```
 
-- **logger**: the same `powerflow-mqttlog` image the server runs (it is
-  published for arm64). It writes every message to hourly files
+- **logger**: the same `powerflow-mqttlog` image the server runs (published
+  for amd64 and arm64). It writes every message to hourly files
   `YYYY-MM-DDTHH.ndjson` and keeps 30 days.
 - **files**: Caddy serving those files read-only. A request must come from an
   address in `ALLOWED_IPS` **and** carry the token. Only hour files, the
   logger's `.status.json` and the directory listing are served.
 
-Nothing on the Pi pushes anything: the server asks, the Pi answers.
+Nothing on the external machine pushes anything: the server asks, it answers.
 
 ## Setup
 
-1. **OS and Docker.** Use a 64-bit OS (`uname -m` prints `aarch64`) and
-   install Docker Engine with the compose plugin
-   ([Docker's Debian instructions](https://docs.docker.com/engine/install/debian/)
-   work for Raspberry Pi OS). Give the Pi a DHCP reservation: the server
-   allows and reaches it by address.
-2. **Copy this directory** to the Pi, e.g. from the server:
-   `scp -r pi-logger <user>@<pi-address>:~/`
+1. **OS and Docker.** Use a 64-bit OS (`uname -m` prints `x86_64` or
+   `aarch64`) and install Docker Engine with the compose plugin
+   ([Docker's install guide](https://docs.docker.com/engine/install/)). Give
+   the machine a fixed address (e.g. a DHCP reservation): the server allows
+   and reaches it by address.
+2. **Copy this directory** to the machine, e.g. from the server:
+   `scp -r external-logger <user>@<logger-address>:~/`
 3. **Fill in `.env`**: `cp .env.example .env`, then set the panel's hostname
    and address, the MQTT username and password (same as the server's
    `config/config.yml`), a token from `openssl rand -hex 32`, and the server's
    address in `ALLOWED_IPS`. Keep `chmod 600 .env`.
 4. **Copy the panel CA** from the server's `config/ca.pem` to `./ca.pem`.
-5. **Clock** (recommended, see below).
+5. **Clock**: if the machine has no battery-backed clock, see below.
 6. **Start it**: `docker compose up -d`, then `docker compose ps`. Both
    services turn `healthy` within about a minute.
 
@@ -41,9 +42,10 @@ Nothing on the Pi pushes anything: the server asks, the Pi answers.
 
 ### Clock
 
-The Pi has no real-time clock. After a power cut it boots with the time it
-last saved until NTP syncs, and anything logged in that window gets wrong
-timestamps. Make Docker wait for a synced clock:
+Many single-board computers have no battery-backed clock. After a power cut
+they boot with the time last saved until NTP syncs, and anything logged in
+that window gets wrong timestamps. On such a machine, make Docker wait for a
+synced clock:
 
 ```sh
 sudo systemctl enable systemd-time-wait-sync
@@ -59,7 +61,7 @@ so an internet outage at boot does not hold up logging.
 
 ## Checking it
 
-On the Pi:
+On the external machine:
 
 ```sh
 docker compose ps                 # both healthy
@@ -71,7 +73,7 @@ From the server, the smoke test checks every access rule (token required,
 nothing but log files served, compression on):
 
 ```sh
-LOG_TOKEN=<token> ./smoke-test.sh http://<pi-address>:8080
+LOG_TOKEN=<token> ./smoke-test.sh http://<logger-address>:8080
 ```
 
 Run it with `--outside` from any other machine to check that requests from
@@ -92,21 +94,22 @@ For example:
 
 ```sh
 curl -fsS --compressed -H "Authorization: Bearer $LOG_TOKEN" \
-  -o 2026-11-29T13.ndjson http://<pi-address>:8080/2026-11-29T13.ndjson
+  -o 2026-11-29T13.ndjson http://<logger-address>:8080/2026-11-29T13.ndjson
 ```
 
 Each file is the standard mqttlog format the collector's `replay` subcommand
 reads (see `collector/README.md`).
 
-## Storage and the SD card
+## Storage
 
 - An hour is about 12-15 MB, so 30 days (`KEEP_HOURS=720`) is about 9 GB. A
   12 GiB byte cap (`MAX_TOTAL_BYTES`) is the backstop.
-- Logs live in the `logs` named volume under `/var/lib/docker`, on the SD
-  card. `/tmp` on Raspberry Pi OS is RAM and is never used.
-- `FSYNC_SECS=30` syncs to the card every 30 s rather than every second. Each
-  message still reaches the kernel immediately, so a crash or restart loses
-  nothing; only a power cut can lose up to the last 30 s.
+- Logs live in the `logs` named volume under `/var/lib/docker`. Never move
+  them to `/tmp`, which is RAM on many distributions.
+- `FSYNC_SECS=30` syncs to disk every 30 s rather than every second, which
+  spares flash storage such as an SD card. Each message still reaches the
+  kernel immediately, so a crash or restart loses nothing; only a power cut
+  can lose up to the last 30 s.
 - Container logs are capped at 30 MB per service.
 
 ## Updating
