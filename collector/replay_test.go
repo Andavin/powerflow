@@ -347,6 +347,40 @@ func TestReplayLogs_IgnoresTopicsTheCollectorNeverWrites(t *testing.T) {
 	}
 }
 
+// The write check uses the same window as the replay: a device that only
+// sends data after --to is never replayed, so it doesn't block the write.
+func TestReplayLogs_WriteCheckIgnoresDataAfterTheWindow(t *testing.T) {
+	srv, _, _ := fakeQuestDB(t, fakeDB{})
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path,
+		logRecord{TS: at("12:59:30"), Topic: "ebus/5/dev-1/$description", Payload: coreDescription(t)},
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+		logRecord{TS: at("14:00:00"), Topic: "ebus/5/circuit-a/power/active-power", Payload: []byte("-40")},
+	)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}, Write: true}
+
+	if _, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger()); err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+}
+
+// Data from before --from is never replayed, so a device that only sent data
+// then doesn't need a description and doesn't block the write.
+func TestReplayLogs_WriteCheckIgnoresDataBeforeTheWindow(t *testing.T) {
+	srv, _, _ := fakeQuestDB(t, fakeDB{})
+	path := filepath.Join(t.TempDir(), "2026-11-29T13.ndjson")
+	writeLog(t, path,
+		logRecord{TS: at("12:59:00"), Topic: "ebus/5/circuit-a/power/active-power", Payload: []byte("-40")},
+		logRecord{TS: at("12:59:30"), Topic: "ebus/5/dev-1/$description", Payload: coreDescription(t)},
+		logRecord{TS: at("13:00:01"), Topic: "ebus/5/dev-1/core/voltage", Payload: []byte("120.5")},
+	)
+	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{path}, Write: true}
+
+	if _, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger()); err != nil {
+		t.Fatalf("replayLogs: %v", err)
+	}
+}
+
 // Rows misrouted for lack of a schema can't be deleted from QuestDB, so a
 // write is refused up front, before any table is created or row sent, naming
 // the devices and how to supply their descriptions.
