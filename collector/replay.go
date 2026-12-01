@@ -162,6 +162,7 @@ type replaySummary struct {
 
 	Rows   map[string]int // rows per table, from the final pass
 	Passes int            // >1 when QuestDB rejected columns and the window was re-sent
+	Sent   int            // write requests that reached QuestDB, across passes
 }
 
 // sendBytes is how much buffered line protocol triggers a send (or, in a dry
@@ -355,6 +356,7 @@ func replayPass(cfg *Config, opts replayOptions, stdin io.Reader, qw *QuestDBWri
 		if err := qw.Flush(); err != nil {
 			return err
 		}
+		sum.Sent++
 		// A rejection that taught the quarantine a new column is healed by the
 		// re-pass. One that didn't (no column named, or a column of a table
 		// whose rows are always sent in full) would recur, so those rows can't

@@ -379,18 +379,26 @@ func lugEnergyLog(t *testing.T) string {
 	return path
 }
 
+// powerUsageRejecter is a fake QuestDB that rejects every write carrying a
+// power_usage row (a cast error on period) and accepts the rest.
+func powerUsageRejecter(t *testing.T) (*httptest.Server, func() []string) {
+	t.Helper()
+	srv, writes, _ := fakeQuestDB(t, fakeDB{onWrite: func(body string) (int, string) {
+		if strings.Contains(body, "power_usage") {
+			return http.StatusBadRequest, `{"code":"invalid","message":"failed to parse line protocol:\nerrors encountered on line(s):\nerror in line 2: table: power_usage, column: period; cast error from protocol type: LONG to column type: SYMBOL","line":2,"errorId":"pu-1"}`
+		}
+		return http.StatusNoContent, ""
+	}})
+	return srv, writes
+}
+
 // Quarantining a column only helps tables whose rows drop quarantined
 // columns. A rejection that keeps coming back after the quarantine has
 // learned the column (here on power_usage, whose rows are always built in
 // full) means those rows are never written, and the replay must fail rather
 // than report them as replayed.
 func TestReplayLogs_FailsWhenARejectionPersistsAfterQuarantine(t *testing.T) {
-	srv, _, _ := fakeQuestDB(t, fakeDB{onWrite: func(body string) (int, string) {
-		if strings.Contains(body, "power_usage") {
-			return http.StatusBadRequest, `{"code":"invalid","message":"failed to parse line protocol:\nerrors encountered on line(s):\nerror in line 2: table: power_usage, column: period; cast error from protocol type: LONG to column type: SYMBOL","line":2,"errorId":"pu-1"}`
-		}
-		return http.StatusNoContent, ""
-	}})
+	srv, _ := powerUsageRejecter(t)
 	opts := replayOptions{From: replayFrom, To: replayTo, Sources: []string{lugEnergyLog(t)}, Write: true}
 
 	_, err := replayLogs(testReplayConfig(t, srv.URL), opts, nil, testLogger())

@@ -151,3 +151,30 @@ func TestReplayCommand_RefusedWriteSaysNothingWasWritten(t *testing.T) {
 		}
 	}
 }
+
+// When a write fails after requests already reached QuestDB, some rows may
+// have committed. The output must say so, and that re-running is safe but
+// needs --allow-overlap (the committed rows now trip the overlap guard).
+func TestReplayCommand_WriteThatFailsAfterSendingSaysRowsMayBeWritten(t *testing.T) {
+	srv, writes := powerUsageRejecter(t)
+	host, port := hostPort(t, srv.URL)
+	var stdout, stderr bytes.Buffer
+	code := runReplayCommand([]string{
+		"--config", replayConfigFile(t), "--questdb-host", host, "--questdb-port", port,
+		"--from", "2026-11-29T13:00:00Z", "--to", "2026-11-29T14:00:00Z",
+		"--write", lugEnergyLog(t),
+	}, nil, &stdout, &stderr)
+
+	out := stdout.String()
+	if code != 1 || len(writes()) == 0 {
+		t.Fatalf("code = %d, writes = %d; want 1 after requests were sent", code, len(writes()))
+	}
+	for _, want := range []string{"write FAILED", "may have been written", "--allow-overlap"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output should contain %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "nothing was written") {
+		t.Errorf("output wrongly says nothing was written:\n%s", out)
+	}
+}

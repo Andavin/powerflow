@@ -90,20 +90,25 @@ func runReplayCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) 
 // describe a run that did not finish; the reason is printed to stderr.
 func printReplaySummary(w io.Writer, opts replayOptions, sum replaySummary, err error) {
 	window := fmt.Sprintf("window    %s to %s\n", opts.From.Format(time.RFC3339Nano), opts.To.Format(time.RFC3339Nano))
+	target := "production tables"
+	if opts.TableSuffix != "" {
+		target = "staging tables (suffix " + opts.TableSuffix + ")"
+	}
 	if err != nil {
-		if opts.Write {
+		switch {
+		case opts.Write && sum.Sent > 0:
+			fmt.Fprintf(w, "write FAILED partway: rows already sent to QuestDB (%s) may have been written\n", target)
+			fmt.Fprintln(w, "re-run    the same command with --allow-overlap: DEDUP drops rows already written,")
+			fmt.Fprintln(w, "          and without it the overlap guard refuses the window they are now in")
+		case opts.Write:
 			fmt.Fprintln(w, "write FAILED: nothing was written to QuestDB")
-		} else {
+		default:
 			fmt.Fprintln(w, "dry run FAILED: nothing was written")
 		}
 		fmt.Fprint(w, window)
 		return
 	}
 	if opts.Write {
-		target := "production tables"
-		if opts.TableSuffix != "" {
-			target = "staging tables (suffix " + opts.TableSuffix + ")"
-		}
 		fmt.Fprintf(w, "written to QuestDB, %s\n", target)
 	} else {
 		fmt.Fprintln(w, "dry run: nothing was written (add --write to insert)")
