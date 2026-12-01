@@ -16,7 +16,7 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
 
-const version = "5.1.0"
+const version = "5.2.0"
 
 // Watchdog: the SPAN panel publishes continuously (power flows roughly every
 // second), so a prolonged silence means the subscription has gone dead even if
