@@ -12,8 +12,17 @@ The raw loggers captured ~4h19m of it at full resolution; ~1h40m is truly lost
 but the collector stamps messages with arrival time, so it cannot backfill.
 
 ## Progress
-- 🔄 PR #47 (draft, feature complete, awaiting review): `replay` subcommand — https://github.com/Andavin/powerflow/pull/47
-  - 39 new tests (164 total); guards mutation-checked
+- 🔄 PR #47 (draft, review fixes done, awaiting second review): `replay` subcommand — https://github.com/Andavin/powerflow/pull/47
+  - 42 new tests (167 total); guards mutation-checked
+  - First independent review (2026-11-30): "fix first". Fixed test-first:
+    - a rejection that teaches the quarantine nothing (power_usage /
+      unknown_topics rows are always sent in full) now fails the replay
+      instead of exiting 0 with rows lost;
+    - a failed replay prints "write FAILED" (nothing written / may be partially
+      written, re-run with --allow-overlap) instead of the success summary;
+    - "base tables" replaces "production tables".
+    Deliberately NOT changed: applying dropQuarantined to power_usage /
+    unknown_topics in the live writer (keeps this PR free of live-path changes).
   - End-to-end on an isolated QuestDB 10.1.0 with prod schema + real Nov 29 logs:
     423,941 messages replayed for 13:24:46–17:25:56Z; Heat Pump energy equals
     the raw counter delta (4,818.3 Wh); overlap guard and DEDUP idempotency hold
@@ -26,7 +35,6 @@ but the collector stamps messages with arrival time, so it cannot backfill.
   - Mid-stream windows only prime $description, so static properties (circuit names,
     breaker ratings) stay null until republished; start windows at a logger reconnect or
     prime all non-energy properties.
-  - Summary says "production tables" for unsuffixed tables; should say "base tables".
 
 ## Key decisions
 - Subcommand of the existing binary (all code is `package main`), so it ships in
@@ -72,7 +80,16 @@ but the collector stamps messages with arrival time, so it cannot backfill.
 ## Next steps
 1. Drop the staging tables once the owner approves.
 2. Review and merge PR #47; CI publishes the 5.1.0 image (amd64 + arm64).
-3. Then, per the owner: Raspberry Pi logger and automatic recovery (detect a hole, replay the
+3. $description availability: the panel only publishes $description (retained)
+   on (re)connect, so hour files after a long connection hold none. On
+   2026-12-01 the server's newest description was in 2026-11-29T13 (72 h
+   retention => gone by ~2026-12-02 13:00Z unless the logger reconnects).
+   Without it, replay routes circuits/lugs to unknown_topics with inferred
+   types, silently. Plan: mqttlog writes the latest retained snapshot at the
+   top of every hour file; replay warns/fails when in-window nodes have no
+   description. Stopgap: pass a description-bearing file first (e.g.
+   recovery/2026-11-29/raw-wired/2026-11-29T13.ndjson).
+4. Then, per the owner: external logger (PR #49) and automatic recovery (detect a hole, replay the
    Pi's or the server's raw logs into it). Replay needs the mid-stream priming fix first
    (prime all non-energy properties, not only $description) for windows that do not start
    at a reconnect snapshot. Auto-recovery must also skip backlog bursts (stall-end
