@@ -16,7 +16,15 @@ services:
     image: ghcr.io/andavin/powerflow-mqttlog:${MQTTLOG_TAG:-0.2.0}
     restart: unless-stopped
     volumes:
-      - ./ca.pem:/config/ca.pem:ro
+      # Long syntax so a missing ca.pem stops `docker compose up` with "bind
+      # source path does not exist". The short form would create ./ca.pem as a
+      # root-owned directory, crash-looping the logger and blocking the copy.
+      - type: bind
+        source: ./ca.pem
+        target: /config/ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
       # Named volume, so it lives under /var/lib/docker on persistent disk.
       # Never point it at /tmp: on many distributions that is RAM (tmpfs) and
       # is lost on reboot.
