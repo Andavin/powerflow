@@ -218,6 +218,46 @@ type QuestDBWriter struct {
 	// spool retains batches that failed to send (QuestDB unreachable) so a
 	// transient outage doesn't lose data — replayed on the next successful flush.
 	spool *retrySpool
+
+	// tableSuffix, when set, is appended to every table written to (replay's
+	// staging tables). Health, quarantine and pins stay keyed by base name.
+	tableSuffix string
+
+	// rejection is QuestDB's response to the last flush it rejected (empty
+	// after an accepted one). Replay reads it to tell a rejection the
+	// quarantine healed from one that will recur.
+	rejection string
+}
+
+// SetTableSuffix sends every row to "<table><suffix>" instead of "<table>".
+func (q *QuestDBWriter) SetTableSuffix(suffix string) {
+	q.tableSuffix = suffix
+}
+
+// quarantineSize is the number of columns quarantined so far, across tables.
+func (q *QuestDBWriter) quarantineSize() int {
+	n := 0
+	for _, cols := range q.quarantine {
+		n += len(cols)
+	}
+	return n
+}
+
+// discardBuffer drops everything buffered without sending it (dry runs).
+func (q *QuestDBWriter) discardBuffer() {
+	q.buf.Reset()
+	q.pending = make(map[string]bool)
+}
+
+// emit appends a built line for table to the buffer, renamed to the suffixed
+// table when one is set. Table names are plain identifiers, so the line starts
+// with the name verbatim.
+func (q *QuestDBWriter) emit(table, line string) {
+	if q.tableSuffix != "" {
+		line = table + q.tableSuffix + line[len(table):]
+	}
+	q.buf.WriteString(line)
+	q.pending[table] = true
 }
 
 // tableHealth tracks per-table write outcomes for the freshness watchdog and
@@ -318,6 +358,48 @@ func (q *QuestDBWriter) execHTTP(query string) error {
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, body)
 	}
 	return nil
+}
+
+// querySingle runs a query over HTTP /exec that returns one value. ok is false
+// when the table it reads does not exist (e.g. a staging table not yet made).
+func (q *QuestDBWriter) querySingle(query string, into interface{}) (ok bool, err error) {
+	u := fmt.Sprintf("http://%s:%d/exec?query=%s", q.cfg.Host, q.cfg.HTTPPort, url.QueryEscape(query))
+	resp, err := qdbHTTP.Get(u)
+	if err != nil {
+		return false, fmt.Errorf("HTTP request: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	var out struct {
+		Dataset [][]json.RawMessage `json:"dataset"`
+		Error   string              `json:"error"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return false, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if out.Error != "" {
+		if strings.Contains(out.Error, "does not exist") {
+			return false, nil
+		}
+		return false, fmt.Errorf("%s", out.Error)
+	}
+	if len(out.Dataset) != 1 || len(out.Dataset[0]) != 1 {
+		return false, fmt.Errorf("unexpected result for %q: %s", query, strings.TrimSpace(string(body)))
+	}
+	return true, json.Unmarshal(out.Dataset[0][0], into)
+}
+
+// queryCount runs a count query. A table that does not exist counts as empty.
+func (q *QuestDBWriter) queryCount(query string) (int64, error) {
+	var n int64
+	_, err := q.querySingle(query, &n)
+	return n, err
+}
+
+// showCreateTable returns a table's DDL, or exists=false if there is no such table.
+func (q *QuestDBWriter) showCreateTable(table string) (ddl string, exists bool, err error) {
+	exists, err = q.querySingle("SHOW CREATE TABLE "+table, &ddl)
+	return ddl, exists, err
 }
 
 // WriteNodeUpdate writes a single node's data to the ILP buffer, routing it to
@@ -434,17 +516,22 @@ func (q *QuestDBWriter) Flush() error {
 	q.spool.commit()
 
 	rejected := map[string]bool{}
+	q.rejection = ""
 	if resp.StatusCode/100 != 2 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 		text := strings.TrimSpace(string(body))
+		q.rejection = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, text)
 
 		// Self-heal: quarantine every column QuestDB named so it is dropped from
 		// future flushes, instead of re-sending it forever and rejecting the
 		// table's batch every 5s (the failure mode that silently stalled the
 		// circuits table for ~36h).
 		for _, r := range parseColumnRejections(text) {
-			rejected[r.table] = true
-			if q.quarantineColumn(r.table, r.column) {
+			// QuestDB names the physical (possibly suffixed) table; rows are
+			// built, and quarantine is looked up, by base name.
+			table := strings.TrimSuffix(r.table, q.tableSuffix)
+			rejected[table] = true
+			if q.quarantineColumn(table, r.column) {
 				q.logger.Error("QuestDB rejected a column; quarantining it so the table recovers (drops just this column until restart)",
 					"table", r.table, "column", r.column)
 			}
@@ -579,8 +666,7 @@ func buildEnergyDeltaLine(deviceID string, d *EnergyDelta, ts time.Time) string 
 func (q *QuestDBWriter) writeRow(table string, extraSymbols map[string]string, props map[string]interface{}, ts time.Time) {
 	props = q.dropQuarantined(table, props)
 	if s := buildRowLine(table, q.deviceID, extraSymbols, props, ts); s != "" {
-		q.buf.WriteString(s)
-		q.pending[table] = true
+		q.emit(table, s)
 	}
 }
 
@@ -591,15 +677,13 @@ func (q *QuestDBWriter) writeUnknownNode(nodeID string, props map[string]interfa
 		return
 	}
 	if s != "" {
-		q.buf.WriteString(s)
-		q.pending["unknown_topics"] = true
+		q.emit("unknown_topics", s)
 	}
 }
 
 func (q *QuestDBWriter) writeEnergyDelta(d *EnergyDelta, ts time.Time) {
 	if s := buildEnergyDeltaLine(q.deviceID, d, ts); s != "" {
-		q.buf.WriteString(s)
-		q.pending["power_usage"] = true
+		q.emit("power_usage", s)
 	}
 }
 

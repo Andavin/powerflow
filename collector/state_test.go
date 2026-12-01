@@ -850,3 +850,17 @@ func TestUpdateAfterDescriptionDoesNotBuffer(t *testing.T) {
 		t.Errorf("core/voltage should be populated immediately after description, got %v", vals)
 	}
 }
+
+// Updates carry the injected clock's time, which is what energy deltas are
+// measured from (NodeLastUpdate), so a replay must be able to supply it.
+func TestStateSetClock_StampsUpdatesWithInjectedTime(t *testing.T) {
+	s := newPostDescState(t, time.Hour)
+	logged := time.Date(2026, 11, 29, 13, 24, 47, 500000000, time.UTC)
+	s.SetClock(func() time.Time { return logged })
+
+	s.Update("core", "voltage", []byte("120.5"))
+
+	if got := s.NodeLastUpdate("core"); !got.Equal(logged) {
+		t.Errorf("NodeLastUpdate = %v, want %v", got, logged)
+	}
+}
