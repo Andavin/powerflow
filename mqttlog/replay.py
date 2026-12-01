@@ -118,11 +118,12 @@ class ReadStats:
         self.unparsable_ts = 0
         self.no_topic = 0
         self.filtered = 0
+        self.snapshots = 0
 
     def as_dict(self) -> dict:
         return {"lines": self.lines, "malformed": self.malformed,
                 "unparsable_ts": self.unparsable_ts, "no_topic": self.no_topic,
-                "filtered": self.filtered}
+                "filtered": self.filtered, "snapshots": self.snapshots}
 
 
 def iter_messages(log_dir: str, ts_from=None, ts_to=None, stats: ReadStats | None = None):
@@ -165,6 +166,12 @@ def iter_messages(log_dir: str, ts_from=None, ts_to=None, stats: ReadStats | Non
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     stats.malformed += 1
                     print(f"skipping malformed line {path}:{lineno}", file=sys.stderr)
+                    continue
+                if isinstance(rec, dict) and rec.get("snapshot"):
+                    # A copy of an earlier $description the logger puts at the
+                    # top of each hour file. The panel did not send it then,
+                    # so it is never republished.
+                    stats.snapshots += 1
                     continue
                 try:
                     ts, topic, payload, qos, retain = decode_record(rec)
