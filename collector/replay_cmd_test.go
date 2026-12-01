@@ -125,3 +125,29 @@ func TestReplayCommand_AllowOverlapFlagWritesDespiteExistingRows(t *testing.T) {
 		t.Errorf("code = %d, writes = %d; want 0 and the row written. stderr:\n%s", code, len(writes()), stderr.String())
 	}
 }
+
+// A write the overlap guard refuses sends nothing, and the output must say so
+// rather than print the success headline over an empty summary.
+func TestReplayCommand_RefusedWriteSaysNothingWasWritten(t *testing.T) {
+	srv, writes, _ := fakeQuestDB(t, fakeDB{existing: map[string]int{"panel_core": 3}})
+	host, port := hostPort(t, srv.URL)
+	var stdout, stderr bytes.Buffer
+	code := runReplayCommand([]string{
+		"--config", replayConfigFile(t), "--questdb-host", host, "--questdb-port", port,
+		"--from", "2026-11-29T13:00:00Z", "--to", "2026-11-29T14:00:00Z",
+		"--write", coreVoltageLog(t),
+	}, nil, &stdout, &stderr)
+
+	out := stdout.String()
+	if code != 1 || len(writes()) != 0 {
+		t.Fatalf("code = %d, writes = %d; want 1 and nothing sent", code, len(writes()))
+	}
+	if !strings.Contains(out, "write FAILED: nothing was written") {
+		t.Errorf("output should say the write failed and nothing was written:\n%s", out)
+	}
+	for _, wrong := range []string{"written to QuestDB,", "nothing in the logs falls inside the window"} {
+		if strings.Contains(out, wrong) {
+			t.Errorf("output wrongly says %q:\n%s", wrong, out)
+		}
+	}
+}

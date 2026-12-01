@@ -77,7 +77,7 @@ func runReplayCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) 
 		Write: *write, TableSuffix: *suffix, AllowOverlap: *allowOverlap}
 	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	sum, err := replayLogs(cfg, opts, stdin, logger)
-	printReplaySummary(stdout, opts, sum)
+	printReplaySummary(stdout, opts, sum, err)
 	if err != nil {
 		fmt.Fprintf(stderr, "replay: %v\n", err)
 		return 1
@@ -85,8 +85,20 @@ func runReplayCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) 
 	return 0
 }
 
-// printReplaySummary reports what the replay covered and wrote (or would).
-func printReplaySummary(w io.Writer, opts replayOptions, sum replaySummary) {
+// printReplaySummary reports what the replay covered and wrote (or would). A
+// failed replay gets a failure headline instead of the summary, which would
+// describe a run that did not finish; the reason is printed to stderr.
+func printReplaySummary(w io.Writer, opts replayOptions, sum replaySummary, err error) {
+	window := fmt.Sprintf("window    %s to %s\n", opts.From.Format(time.RFC3339Nano), opts.To.Format(time.RFC3339Nano))
+	if err != nil {
+		if opts.Write {
+			fmt.Fprintln(w, "write FAILED: nothing was written to QuestDB")
+		} else {
+			fmt.Fprintln(w, "dry run FAILED: nothing was written")
+		}
+		fmt.Fprint(w, window)
+		return
+	}
 	if opts.Write {
 		target := "production tables"
 		if opts.TableSuffix != "" {
@@ -96,7 +108,7 @@ func printReplaySummary(w io.Writer, opts replayOptions, sum replaySummary) {
 	} else {
 		fmt.Fprintln(w, "dry run: nothing was written (add --write to insert)")
 	}
-	fmt.Fprintf(w, "window    %s to %s\n", opts.From.Format(time.RFC3339Nano), opts.To.Format(time.RFC3339Nano))
+	fmt.Fprint(w, window)
 	fmt.Fprintf(w, "read      %d messages (%d malformed lines skipped)\n", sum.Messages, sum.Malformed)
 	if sum.InWindow == 0 {
 		fmt.Fprintln(w, "replayed  0 messages: nothing in the logs falls inside the window")
