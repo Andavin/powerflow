@@ -253,7 +253,12 @@ class RollingLog:
                 self._write_descriptions(ts)
             self._fh.write(line)
             if topic.endswith(DESCRIPTION_SUFFIX):
-                self._descriptions[topic] = rec
+                if payload:
+                    self._descriptions[topic] = rec
+                else:
+                    # An empty retained payload deletes the retained message:
+                    # the device is gone, so stop carrying its schema forward.
+                    self._descriptions.pop(topic, None)
             # Hand every record to the kernel immediately: cheap, and it means
             # a SIGKILL/`docker kill` loses nothing. Durability against power
             # loss is the separate, batched fdatasync below.

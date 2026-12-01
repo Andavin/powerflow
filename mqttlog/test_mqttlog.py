@@ -158,6 +158,20 @@ def test_a_new_hour_file_starts_with_the_last_description_seen(tmp_path):
     assert len(records) == 2
 
 
+def test_a_cleared_description_is_not_copied_into_later_files(tmp_path):
+    """An empty retained payload is MQTT's way of deleting a retained message:
+    the device is gone, so its old schema must not be carried forward."""
+    log = mqttlog.RollingLog(str(tmp_path), keep_hours=25)
+    log.write("2026-09-11T05:10:00.000000Z", "ebus/5/gone/$description", '{"nodes":{}}', retain=True)
+    log.write("2026-09-11T05:20:00.000000Z", "ebus/5/kept/$description", '{"nodes":{"a":{}}}', retain=True)
+    log.write("2026-09-11T05:30:00.000000Z", "ebus/5/gone/$description", "", retain=True)
+    log.write("2026-09-11T06:00:01.000000Z", "ebus/5/kept/core/voltage", "121")
+    log.close()
+
+    copies = [r["topic"] for r in read_records(tmp_path / "2026-09-11T06.ndjson") if r.get("snapshot")]
+    assert copies == ["ebus/5/kept/$description"]
+
+
 def test_every_record_is_flushed_immediately(tmp_path):
     """A SIGKILL must not lose buffered records."""
     log = mqttlog.RollingLog(str(tmp_path), keep_hours=2)
