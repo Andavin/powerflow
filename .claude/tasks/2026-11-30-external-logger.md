@@ -12,7 +12,7 @@ automatically with logging.
   grow, rejection named a column, e.g. power_usage/unknown_topics which skip
   dropQuarantined) and still exit 0; and the summary prints "written to
   QuestDB, production tables" on failure. Fix both test-first, then merge.
-- 🔄 PR #48 (feature/external-logger): `external-logger/` compose stack.
+- 🔄 PR #49 (feature/external-logger; #48 was the same work, closed by the branch rename): `external-logger/` compose stack.
   - logger: ghcr.io/andavin/powerflow-mqttlog:0.1.0 (amd64 + arm64),
     KEEP_HOURS=720, MAX_TOTAL_BYTES=12 GiB, FSYNC_SECS=30,
     MQTT_CLIENT_ID=span-mqttlog-external, named volume `logs`.
