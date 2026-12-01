@@ -41,21 +41,15 @@ automatically with logging.
   capability on the binary, else "exec: operation not permitted").
 
 ## Next steps
-1. $description availability:
-   - 🔄 PR #50 (feature/mqttlog-description-header, mqttlog 0.2.0): every new
-     hour file starts with the latest $description per topic, marked
-     "snapshot": true with "orig_ts" (user asked for it to be marked and
-     stored for each file). replay.py skips the copies. The collector's
-     replay needs no change (re-applying an identical description is a
-     no-op, like a live reconnect).
-   - After merge: bump this stack's MQTTLOG_TAG default to 0.2.0; restart
-     the server's loggers (with user approval) so they reconnect, learn the
-     descriptions and start copying them.
-   - Next PR: collector replay warns/fails when in-window nodes have no
-     description. The server's newest
-   description is in 2026-11-29T13 (gone ~2026-12-02 13:00Z with 72 h
-   retention unless the logger reconnects); a copy is in
-   /opt/span-stats/recovery/2026-11-29/raw-wired/.
+1. ✅ $description availability (2026-12-01):
+   - PR #50 merged: mqttlog 0.2.0 starts every hour file with the latest
+     $description per topic ("snapshot":true, "orig_ts").
+   - PR #51 merged: collector 5.2.0 replay flags devices whose data comes
+     before their $description (1 s tolerance) and refuses --write unless
+     --allow-missing-schema. Follow-ups in the collector-replay roadmap.
+   - Both server loggers restarted on 0.2.0 at ~10:32Z (with the owner's OK);
+     each recorded all 29 descriptions on reconnect. This stack now defaults
+     to 0.2.0.
 2. Replay tool: `http://` sources (listing + hour files), carry forward each
    property's last value before the window, skip backlog bursts, "base
    tables" wording.
