@@ -21,7 +21,8 @@ base=${base%/}
 failures=0
 
 code() { # code <curl args...> <url>  -> prints the HTTP status
-	curl -s -o /dev/null -w '%{http_code}' --path-as-is --max-time 10 "$@" 2>/dev/null || echo 000
+	# curl prints 000 itself when it gets no response, so no fallback is needed.
+	curl -s -o /dev/null -w '%{http_code}' --path-as-is --max-time 10 "$@" 2>/dev/null || true
 }
 
 expect() { # expect <want> <description> <curl args...> <url>
