@@ -61,7 +61,7 @@ from pathlib import Path
 import paho.mqtt.client as mqtt
 import yaml
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 # Only files this logger created are eligible for pruning. Anything else in
 # /log (e.g. a log salvaged from an incident and copied in for safekeeping) is
