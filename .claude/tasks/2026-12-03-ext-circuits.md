@@ -72,20 +72,35 @@ the SPAN collector. Design: docs/superpowers/specs/2026-12-03-ext-circuits-desig
   merge commits per the user's rule. Placeholders everywhere at the tip.
 
 - ✅ Images published: collector 5.3.0, dashboard (main 590d1d5).
-- ✅ Deploy staged 2026-12-03 (production stack at /opt/span-stats, not a repo):
-  `powerflow-ext` service added to compose.yml, pinned to collector
-  `${EXT_COLLECTOR_TAG:-5.3.0}`, hardened like the loggers (read_only, cap_drop ALL,
-  128m), volume `pf-ext-spool`; `config/ext-circuits.yml` created (breaker_rating 60:
-  48 A max draw needs ≥60 A). Backup: compose.yml.bak-<timestamp>. Config parse
-  verified with the merged binary. The owner pulls and deploys when ready; nothing
-  started yet.
+- ✅ Deployed 2026-12-03 21:26Z by the owner: `powerflow-ext` (collector 5.3.0, pinned
+  `${EXT_COLLECTOR_TAG:-5.3.0}`, read_only, cap_drop ALL, 128m, volume `pf-ext-spool`) and
+  the new dashboard. Command: `docker compose pull powerflow-ext powerflow &&
+  docker compose up -d --no-deps powerflow-ext powerflow`. **`--no-deps` is required**:
+  without it `up` recreates questdb (local `questdb:latest` is newer than the running
+  image; confirmed with `--dry-run`). QuestDB, the SPAN collector and loggers untouched.
+  `config/ext-circuits.yml`: one source, breaker_rating 60 (48 A max draw needs ≥60 A).
+- ✅ Tables created by hand before deploy with the collector's exact DDL (captured by
+  running the binary against a fake QuestDB); the collector's startup DDL and column
+  check were no-ops against them.
+- ✅ Backfill (scratchpad scripts, no project code; owner asked for 5 s rows and no
+  round-period marker since this is the first data): from SPAN site − upstream lugs at
+  5 s, 15 s moving average, scaled per window to the charger's counters.
+  - ext_power_usage: 1,639 rows (period 5000) = 26,274.1 Wh = charger lifetime 26,274.
+    Windows: Dec 2 20:57Z–Dec 3 05:26Z 15,973.5 Wh; Dec 3 05:53–06:17Z 4,794.5 Wh;
+    Dec 3 20:45–21:13Z 5,506.1 Wh. 137 charging minutes vs charger 8,242 s.
+  - ext_circuits: 26,780 rows every 5 s from 2026-12-02 08:10Z (install) to 21:21:40Z, plus
+    54 idle rows filling the deploy gap to the first live row (21:26:15Z). Power from the
+    Wh; voltage = SPAN panel_core voltage_a + voltage_b (panel_core l1/l2_voltage are empty
+    since a firmware change); current = W / V (median 48.1 A while charging); lifetime
+    energy cumulative, handing off to the live counter (26,274).
+  - Not backfilled: wall_connector_vitals / wall_connector_stats (no source for them).
 - ✅ Power formula checked on a live charge (2026-12-03 20:45–20:52Z): V×A integrates
   1.4% below session_energy_wh; SPAN site − circuits ≈ charger power.
 - Merges: the owner prefers squash merges (decided after #53/#54 landed as merge commits).
 
 ## Next
-- After deploy: confirm rows in ext_circuits / ext_power_usage, the charger in
-  Powerflow's Circuits and Stats, and Offline after stopping powerflow-ext.
+- Confirm in the UI: the charger in Circuits / Stats / its history, and Offline after
+  stopping powerflow-ext (data side verified: live rows every 5 s, no gaps since install).
 - On unplug: check whether session_energy_wh keeps the total and session_s resets
   (the code handles both; observing it confirms the plausibility guard is enough).
 - Breaker size not confirmed by the owner (60 A assumed).
