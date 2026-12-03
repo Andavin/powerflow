@@ -242,8 +242,14 @@ startup with an error. Changes apply on restart.
 **Circuit IDs** are stable and never collide with SPAN's: the device's serial
 with a source prefix (`tesla-wc-<serial>`), or `id:` from the config. On every
 poll the module checks the serial; if the address starts answering with another
-device's serial, that source stops writing until restarted, so one device's
-readings never land in another's history.
+device's serial, or two sources resolve to the same circuit id, that source
+stops (logged once as stopped) until the config is fixed and the collector
+restarted, so one device's readings never land in another's history. Listing
+the same device address twice fails startup.
+
+**Startup checks** the ext tables' live column types against their definitions
+and refuses to start on a mismatch (naming the column), since QuestDB would
+otherwise reject that table's rows on every flush.
 
 **Energy** follows the SPAN collector's rules: the first reading after start only
 sets the baseline, idle periods write no row, and a delta implying more power
@@ -256,7 +262,11 @@ the lifetime counter in the detail table allows a backfill.
 required. Reads the charger's local API (`/api/1/version`, `vitals`, `lifetime`,
 `wifi_status`; no login). Power is `grid_v × vehicle_current_a` (the charger
 reports no watts); energy deltas come from `session_energy_wh`, which updates
-live during a charge and restarts with each session. Give the charger a fixed IP.
+live during a charge and restarts with each session (a reset `session_s` also
+marks a new session). Lifetime counters and Wi-Fi are read once a minute; if that
+read fails, power and energy are still written and the stats are retried a minute
+later. If a firmware update renames a field the circuit rows need, that is logged
+once. Give the charger a fixed IP.
 
 **Adding a module:** register the type in `extModules` (`ext_config.go`) with its
 default poll interval and a constructor returning an `extSource`; write

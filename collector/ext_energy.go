@@ -46,8 +46,16 @@ func newSessionEnergyCounter(breakerRating int, logger *slog.Logger) *sessionEne
 }
 
 // observe records a counter reading and returns the delta since the previous
-// one, if there is a row to write.
+// one, if there is a row to write. A drop in the counter is taken as a new
+// session.
 func (c *sessionEnergyCounter) observe(wh float64, ts time.Time) (extEnergyDelta, bool) {
+	return c.observeSession(wh, ts, false)
+}
+
+// observeSession is observe with the caller's own new-session signal (e.g. the
+// device's session clock went backwards), which catches a new session that
+// passed the old one's total before this reading arrived.
+func (c *sessionEnergyCounter) observeSession(wh float64, ts time.Time, newSession bool) (extEnergyDelta, bool) {
 	prev, prevTS, primed := c.last, c.lastTS, c.primed
 	c.last, c.lastTS, c.primed = wh, ts, true
 	if !primed {
@@ -65,7 +73,7 @@ func (c *sessionEnergyCounter) observe(wh float64, ts time.Time) (extEnergyDelta
 	}
 
 	delta := wh - prev
-	if delta < 0 {
+	if newSession || delta < 0 {
 		// A new session restarted the counter: everything it now shows was
 		// delivered since the reset.
 		delta = wh

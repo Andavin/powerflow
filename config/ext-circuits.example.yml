@@ -18,6 +18,6 @@ sources:
     name: Tesla Wall Connector     # optional display name (default shown)
     breaker_rating: 60             # optional, amps; sizes the energy sanity ceiling
     # poll_interval: 5s            # optional; the module's default is 5s, minimum 1s
-    # id: tesla-wc-E4A25004000068  # optional; normally tesla-wc-<serial>. Set it to
+    # id: tesla-wc-<serial>  # optional; normally tesla-wc-<serial>. Set it to
     #                              # the old unit's id to continue its history
     #                              # after replacing the charger.

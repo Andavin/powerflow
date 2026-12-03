@@ -104,3 +104,15 @@ func TestSessionEnergyCounter_GapLongerThanMaxIsNotBridged(t *testing.T) {
 		t.Errorf("delta after the outage = %+v (ok=%v), want 16 Wh over 5000 ms from the new baseline", d, ok)
 	}
 }
+
+// A new session that has already passed the old one's total by the next
+// received reading (missed polls) can't be seen in the energy counter alone;
+// the caller flags it from the session clock and the delta is the new value.
+func TestSessionEnergyCounter_FlaggedNewSessionCountsFromZero(t *testing.T) {
+	c := newSessionEnergyCounter(60, nil)
+	c.observeSession(300, t0, false)
+	d, ok := c.observeSession(700, t0.Add(4*time.Minute), true)
+	if !ok || d.wh != 700 {
+		t.Errorf("delta across a flagged new session = %+v (ok=%v), want all 700 Wh of the new session", d, ok)
+	}
+}

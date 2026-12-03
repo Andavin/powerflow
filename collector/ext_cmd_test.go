@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,6 +20,8 @@ type fakeExtQuestDB struct {
 	mu     sync.Mutex
 	writes strings.Builder
 	ddl    []string
+	// liveTypes, when set, answers table_columns('<table>') queries.
+	liveTypes map[string][][2]string
 }
 
 func newFakeExtQuestDB(t *testing.T) (*fakeExtQuestDB, QuestDBConfig) {
@@ -33,7 +36,18 @@ func newFakeExtQuestDB(t *testing.T) (*fakeExtQuestDB, QuestDBConfig) {
 			f.writes.Write(b)
 			w.WriteHeader(http.StatusNoContent)
 		case "/exec":
-			f.ddl = append(f.ddl, r.URL.Query().Get("query"))
+			q := r.URL.Query().Get("query")
+			for table, cols := range f.liveTypes {
+				if strings.Contains(q, "table_columns('"+table+"')") {
+					var rows []string
+					for _, c := range cols {
+						rows = append(rows, `["`+c[0]+`","`+c[1]+`"]`)
+					}
+					_, _ = w.Write([]byte(`{"dataset":[` + strings.Join(rows, ",") + `]}`))
+					return
+				}
+			}
+			f.ddl = append(f.ddl, q)
 			_, _ = w.Write([]byte(`{"ddl":"OK"}`))
 		default:
 			http.NotFound(w, r)
@@ -111,5 +125,58 @@ func TestRunExt_KeepsWritingWhenOneSourceFails(t *testing.T) {
 	}
 	if got := qdb.written(); !strings.Contains(got, "ext_circuits,") {
 		t.Errorf("the healthy charger wrote nothing while the other was down")
+	}
+}
+
+type haltingSource struct{ polls int }
+
+func (h *haltingSource) poll(context.Context, time.Time) ([]extLine, error) {
+	h.polls++
+	return nil, fmt.Errorf("%w: serial changed", errSourceHalted)
+}
+func (h *haltingSource) describe() string { return "halting" }
+
+// A halted source will never recover on its own: stop polling it (and log it
+// as stopped) instead of logging "retrying" forever.
+func TestPollSource_StopsPollingAHaltedSource(t *testing.T) {
+	src := &haltingSource{}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		pollSource(ctx, src, 10*time.Millisecond, make(chan []extLine, 1), quietLogger())
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(150 * time.Millisecond):
+		t.Fatal("pollSource kept running after the source halted")
+	}
+	if src.polls != 1 {
+		t.Errorf("polls = %d, want 1", src.polls)
+	}
+}
+
+// ADD COLUMN IF NOT EXISTS never changes an existing column's type, so a type
+// changed in a later release would have QuestDB reject that table's rows on
+// every flush. Refuse to start instead, naming the column.
+func TestRunExt_RefusesToStartWhenALiveColumnTypeDiffers(t *testing.T) {
+	_, srv := newFakeWallConnector(t)
+	qdb, qcfg := newFakeExtQuestDB(t)
+	qdb.liveTypes = map[string][][2]string{
+		"wall_connector_stats": {{"device_id", "SYMBOL"}, {"energy_wh", "DOUBLE"}},
+	}
+	src := ExtSourceConfig{Type: "tesla-wall-connector", Address: strings.TrimPrefix(srv.URL, "http://")}
+	if err := src.resolve(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := runExt(ctx, &ExtConfig{QuestDB: qcfg, Sources: []ExtSourceConfig{src}}, quietLogger())
+	if err == nil || !strings.Contains(err.Error(), "wall_connector_stats.energy_wh") || !strings.Contains(err.Error(), "LONG") {
+		t.Errorf("runExt error = %v, want a refusal naming wall_connector_stats.energy_wh and its expected type LONG", err)
+	}
+	if got := qdb.written(); got != "" {
+		t.Errorf("wrote rows despite the type mismatch: %.200s", got)
 	}
 }

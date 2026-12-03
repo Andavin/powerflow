@@ -45,7 +45,7 @@ type ExtSourceConfig struct {
 type extModule struct {
 	defaultPoll  time.Duration
 	needsAddress bool
-	newSource    func(ExtSourceConfig, *slog.Logger) extSource
+	newSource    func(ExtSourceConfig, *slog.Logger, *extIDClaims) extSource
 }
 
 // extModules is the registry of source types, keyed by the config `type`.
@@ -53,7 +53,9 @@ var extModules = map[string]extModule{
 	"tesla-wall-connector": {
 		defaultPoll:  5 * time.Second,
 		needsAddress: true,
-		newSource:    func(c ExtSourceConfig, l *slog.Logger) extSource { return newWallConnectorSource(c, l) },
+		newSource: func(c ExtSourceConfig, l *slog.Logger, ids *extIDClaims) extSource {
+			return newWallConnectorSource(c, l, ids)
+		},
 	},
 }
 
@@ -98,10 +100,18 @@ func ParseExtConfig(data []byte) (*ExtConfig, error) {
 	}
 
 	ids := map[string]bool{}
+	addrs := map[string]bool{}
 	for i := range cfg.Sources {
 		s := &cfg.Sources[i]
 		if err := s.resolve(); err != nil {
 			return nil, fmt.Errorf("sources[%d]: %w", i, err)
+		}
+		if s.Address != "" {
+			key := s.Type + " " + s.Address
+			if addrs[key] {
+				return nil, fmt.Errorf("sources[%d]: %s at %s is listed twice; it would be written twice", i, s.Type, s.Address)
+			}
+			addrs[key] = true
 		}
 		if s.ID != "" {
 			if ids[s.ID] {
