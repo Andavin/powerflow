@@ -163,12 +163,14 @@ export class QuestDbRepository implements Repository {
 
   async getCircuitSeries(circuitId: string, window: TimeWindow): Promise<EnergySeries> {
     const device = await this.device();
-    // A circuit id is either SPAN's or an extra circuit's (prefixed by source,
-    // so never both); read both tables and keep whichever has the rows.
-    const [spanRows, extRows] = await Promise.all([
-      this.client.query(circuitSeriesSql(circuitId, window, this.timezone, device)),
-      this.queryExt(extCircuitSeriesSql(circuitId, window, this.timezone)),
-    ]);
-    return circuitSeriesFromRows(spanRows.length > 0 ? spanRows : extRows, window);
+    // A circuit id is either SPAN's or an extra circuit's, never both. Read
+    // SPAN's table first and fall back to ext_power_usage only when it has no
+    // rows, so a SPAN circuit's history never depends on the ext table.
+    const spanRows = await this.client.query(
+      circuitSeriesSql(circuitId, window, this.timezone, device),
+    );
+    if (spanRows.length > 0) return circuitSeriesFromRows(spanRows, window);
+    const extRows = await this.queryExt(extCircuitSeriesSql(circuitId, window, this.timezone));
+    return circuitSeriesFromRows(extRows, window);
   }
 }

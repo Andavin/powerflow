@@ -162,6 +162,23 @@ describe("QuestDbRepository extra circuits", () => {
     ]);
   });
 
+  it("getCircuitSeries never lets an ext-table failure break a SPAN circuit's history", async () => {
+    const queries: string[] = [];
+    const repo = new QuestDbRepository(
+      {
+        async query(sql: string) {
+          queries.push(sql);
+          if (/FROM ext_power_usage/.test(sql)) throw new QuestDbError("QuestDB query timed out after 8000ms");
+          return [{ ts: "2026-06-27T06:00:00.000Z", wh: 4000 }];
+        },
+      },
+      { timezone: TZ, deviceId: "dev1", now },
+    );
+    const series = await repo.getCircuitSeries("6fe91a5372bc4b28a5986df5c932d776", WINDOW);
+    expect(series.totals.kWh).toBe(4);
+    expect(queries.some((q) => q.includes("ext_power_usage"))).toBe(false);
+  });
+
   it("getCircuitSeries reads an extra circuit's energy from ext_power_usage", async () => {
     const repo = new QuestDbRepository(
       client([
