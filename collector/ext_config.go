@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -79,10 +81,64 @@ func ParseExtConfig(data []byte) (*ExtConfig, error) {
 		return nil, fmt.Errorf("parse ext config: %w", err)
 	}
 
+	if err := cfg.QuestDB.resolve(); err != nil {
+		return nil, err
+	}
+	if err := cfg.QuestDB.validate(); err != nil {
+		return nil, err
+	}
+	if len(cfg.Sources) == 0 {
+		return nil, fmt.Errorf("ext config lists no sources: add at least one under sources:")
+	}
+
+	ids := map[string]bool{}
 	for i := range cfg.Sources {
 		s := &cfg.Sources[i]
-		mod := extModules[s.Type]
-		s.pollInterval = mod.defaultPoll
+		if err := s.resolve(); err != nil {
+			return nil, fmt.Errorf("sources[%d]: %w", i, err)
+		}
+		if s.ID != "" {
+			if ids[s.ID] {
+				return nil, fmt.Errorf("sources[%d]: duplicate id %q", i, s.ID)
+			}
+			ids[s.ID] = true
+		}
 	}
 	return cfg, nil
+}
+
+// resolve applies the module's defaults and checks the source's settings.
+func (s *ExtSourceConfig) resolve() error {
+	mod, ok := extModules[s.Type]
+	if !ok {
+		return fmt.Errorf("unknown type %q (known: %s)", s.Type, knownExtTypes())
+	}
+	if mod.needsAddress && s.Address == "" {
+		return fmt.Errorf("%s: address is required", s.Type)
+	}
+	if s.BreakerRating < 0 {
+		return fmt.Errorf("%s: breaker_rating must be >= 0 amps, got %d", s.Type, s.BreakerRating)
+	}
+	s.pollInterval = mod.defaultPoll
+	if s.PollInterval != "" {
+		d, err := time.ParseDuration(s.PollInterval)
+		if err != nil {
+			return fmt.Errorf("%s: invalid poll_interval %q: %w", s.Type, s.PollInterval, err)
+		}
+		if d < time.Second {
+			return fmt.Errorf("%s: poll_interval must be >= 1s, got %s", s.Type, d)
+		}
+		s.pollInterval = d
+	}
+	return nil
+}
+
+// knownExtTypes lists the registered source types for error messages.
+func knownExtTypes() string {
+	names := make([]string, 0, len(extModules))
+	for name := range extModules {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
 }
