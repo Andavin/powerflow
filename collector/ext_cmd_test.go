@@ -180,3 +180,24 @@ func TestRunExt_RefusesToStartWhenALiveColumnTypeDiffers(t *testing.T) {
 		t.Errorf("wrote rows despite the type mismatch: %.200s", got)
 	}
 }
+
+// A halted source must stay stopped. If the process exited once every source
+// had halted, compose would restart it and the new process would trust
+// whatever device answers first, undoing the serial check.
+func TestServeExt_StaysUpWhenEverySourceHalts(t *testing.T) {
+	_, qcfg := newFakeExtQuestDB(t)
+	qw, err := NewQuestDBWriter(qcfg, "", quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = serveExt(ctx, qw, []polledSource{{&haltingSource{}, 10 * time.Millisecond}}, 50*time.Millisecond, quietLogger())
+	if err != nil {
+		t.Fatalf("serveExt: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 250*time.Millisecond {
+		t.Errorf("serveExt returned after %s, before shutdown was asked for; it must stay up", elapsed)
+	}
+}
