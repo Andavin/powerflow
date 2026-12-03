@@ -43,8 +43,15 @@ export interface MqttSourceOptions {
   deviceId: string;
   /** Loads circuit metadata (id → Circuit) from QuestDB; refreshed occasionally. */
   loadMeta: MetaProvider;
+  /**
+   * Loads the extra circuits (loads outside SPAN, from QuestDB's ext_circuits).
+   * They are not on the panel's MQTT feed, so they are polled every
+   * extRefreshMs — one small LATEST ON query.
+   */
+  loadExt?: () => Promise<Circuit[]>;
   coalesceMs?: number;
   metaRefreshMs?: number;
+  extRefreshMs?: number;
   log?: (level: "info" | "warn" | "error", msg: string, extra?: unknown) => void;
 }
 
@@ -55,10 +62,13 @@ export interface MqttSourceOptions {
  * names come from QuestDB (looked up rarely), not the broker.
  */
 export class MqttLiveSource implements LiveSource {
-  private readonly opts: Required<Omit<MqttSourceOptions, "username" | "password" | "caFile" | "log">> &
-    Pick<MqttSourceOptions, "username" | "password" | "caFile" | "log">;
+  private readonly opts: Required<
+    Omit<MqttSourceOptions, "username" | "password" | "caFile" | "log" | "loadExt">
+  > &
+    Pick<MqttSourceOptions, "username" | "password" | "caFile" | "log" | "loadExt">;
   private state: LiveState = emptyLiveState();
   private meta = new Map<string, Circuit>();
+  private ext: Circuit[] = [];
   private latest: LiveSnapshot | null = null;
   private readonly listeners = new Set<(s: LiveSnapshot) => void>();
   private client: mqtt.MqttClient | null = null;
@@ -67,7 +77,7 @@ export class MqttLiveSource implements LiveSource {
   private started = false;
 
   constructor(opts: MqttSourceOptions) {
-    this.opts = { coalesceMs: 750, metaRefreshMs: 600_000, ...opts };
+    this.opts = { coalesceMs: 750, metaRefreshMs: 600_000, extRefreshMs: 5_000, ...opts };
   }
 
   ensureStarted(): void {
@@ -76,6 +86,10 @@ export class MqttLiveSource implements LiveSource {
 
     void this.refreshMeta();
     setInterval(() => void this.refreshMeta(), this.opts.metaRefreshMs).unref?.();
+    if (this.opts.loadExt) {
+      void this.refreshExt();
+      setInterval(() => void this.refreshExt(), this.opts.extRefreshMs).unref?.();
+    }
 
     const ca = this.opts.caFile ? [readFileSync(this.opts.caFile)] : undefined;
     // Unique per-instance client id (stable for this process's lifetime).
@@ -155,7 +169,7 @@ export class MqttLiveSource implements LiveSource {
       if (!this.dirty) return;
       this.dirty = false;
       if (!isFlowReady(this.state)) return;
-      const snap = buildSnapshot(this.state, this.meta);
+      const snap = buildSnapshot(this.state, this.meta, Date.now(), this.ext);
       this.latest = snap;
       for (const l of this.listeners) l(snap);
     }, this.opts.coalesceMs);
@@ -167,6 +181,15 @@ export class MqttLiveSource implements LiveSource {
       this.meta = await this.opts.loadMeta();
     } catch (err) {
       this.log("warn", "circuit metadata refresh failed", err instanceof Error ? err.message : err);
+    }
+  }
+
+  private async refreshExt(): Promise<void> {
+    try {
+      this.ext = (await this.opts.loadExt?.()) ?? [];
+    } catch (err) {
+      // Keep the last good list; toExtCircuit marks it offline once it ages.
+      this.log("warn", "extra circuits refresh failed", err instanceof Error ? err.message : err);
     }
   }
 

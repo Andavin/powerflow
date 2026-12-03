@@ -9,9 +9,9 @@ let cached: LiveSource | null = null;
 /**
  * Process-wide live source, shared across all SSE connections.
  *   - `mock` data mode → deterministic in-memory source (tests / demos).
- *   - `live` data mode → MQTT (event-driven). The real-time path never polls
- *     QuestDB; only circuit metadata (names, panel slot) is read from it,
- *     rarely.
+ *   - `live` data mode → MQTT (event-driven). SPAN data never comes from
+ *     QuestDB on the real-time path; only circuit metadata (names, panel
+ *     slot, rarely) and the extra circuits outside SPAN (every few seconds).
  *
  * Live mode requires MQTT to be configured (POWERFLOW_MQTT_URL + device id).
  */
@@ -37,8 +37,11 @@ export function getLiveSource(): LiveSource {
       clientId: cfg.mqtt.clientId,
       topicPrefix: cfg.mqtt.topicPrefix,
       deviceId: cfg.deviceId,
-      // The only QuestDB read on the live path: circuit metadata, rarely.
+      // Circuit metadata (names, panel slot), read rarely.
       loadMeta: async () => new Map((await repo.getCircuits()).map((c) => [c.id, c])),
+      // Extra circuits (loads outside SPAN) are only in QuestDB: a small
+      // LATEST ON read every few seconds.
+      loadExt: () => repo.getExtCircuits(),
       log: (level, msg, extra) => {
         const line = `[powerflow:mqtt] ${msg}`;
         if (level === "error") console.error(line, extra ?? "");
