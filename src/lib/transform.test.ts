@@ -13,6 +13,7 @@ import {
   batteryConnected,
   toExtCircuit,
   EXT_STALE_MS,
+  ageExtCircuits,
 } from "./transform";
 import type { TimeWindow } from "./time";
 
@@ -293,5 +294,23 @@ describe("toExtCircuit", () => {
     const stale = toExtCircuit(row, Date.parse(row.ts) + EXT_STALE_MS + 1);
     expect(stale.offline).toBe(true);
     expect(stale.watts).toBe(0);
+  });
+});
+
+describe("ageExtCircuits", () => {
+  const live = toExtCircuit(
+    { ts: "2026-12-03T20:05:38Z", circuit_id: "tesla-wc-1", name: "Charger", active_power: -11500 },
+    Date.parse("2026-12-03T20:05:40Z"),
+  );
+  const fetchedAt = Date.parse("2026-12-03T20:05:40Z");
+
+  it("keeps the list as fetched while the last successful poll is recent", () => {
+    expect(ageExtCircuits([live], fetchedAt, fetchedAt + 10_000)).toEqual([live]);
+  });
+
+  // If QuestDB stops answering, the last list must not show 11.5 kW forever.
+  it("marks everything offline at 0 W once the last successful poll is too old", () => {
+    const aged = ageExtCircuits([live], fetchedAt, fetchedAt + EXT_STALE_MS + 1);
+    expect(aged[0]).toMatchObject({ id: "tesla-wc-1", offline: true, watts: 0 });
   });
 });

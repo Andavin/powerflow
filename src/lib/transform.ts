@@ -160,6 +160,17 @@ export function toExtCircuit(row: Row, nowMs: number): Circuit {
   };
 }
 
+/**
+ * Extra circuits as of `nowMs`, given the time of the last successful fetch.
+ * A fetched list is only as fresh as that fetch: if fetching keeps failing
+ * (QuestDB down), every entry goes offline at 0 W once it is older than
+ * {@link EXT_STALE_MS}, instead of showing its last reading forever.
+ */
+export function ageExtCircuits(ext: Circuit[], fetchedAtMs: number, nowMs: number): Circuit[] {
+  if (nowMs - fetchedAtMs <= EXT_STALE_MS) return ext;
+  return ext.map((c) => ({ ...c, watts: 0, offline: true }));
+}
+
 export function toCircuits(rows: Row[]): Circuit[] {
   return rows.map(toCircuit);
 }

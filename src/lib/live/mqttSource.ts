@@ -10,6 +10,7 @@ import {
   relayCommandTopic,
   type LiveState,
 } from "./state";
+import { ageExtCircuits } from "../transform";
 import type { LiveSnapshot, LiveSource, MetaProvider } from "./types";
 
 /** Host portion of an mqtt(s):// URL, or "" if it can't be parsed. */
@@ -69,6 +70,8 @@ export class MqttLiveSource implements LiveSource {
   private state: LiveState = emptyLiveState();
   private meta = new Map<string, Circuit>();
   private ext: Circuit[] = [];
+  private extFetchedAt = 0;
+  private extInFlight = false;
   private latest: LiveSnapshot | null = null;
   private readonly listeners = new Set<(s: LiveSnapshot) => void>();
   private client: mqtt.MqttClient | null = null;
@@ -169,7 +172,8 @@ export class MqttLiveSource implements LiveSource {
       if (!this.dirty) return;
       this.dirty = false;
       if (!isFlowReady(this.state)) return;
-      const snap = buildSnapshot(this.state, this.meta, Date.now(), this.ext);
+      const now = Date.now();
+      const snap = buildSnapshot(this.state, this.meta, now, ageExtCircuits(this.ext, this.extFetchedAt, now));
       this.latest = snap;
       for (const l of this.listeners) l(snap);
     }, this.opts.coalesceMs);
@@ -185,12 +189,23 @@ export class MqttLiveSource implements LiveSource {
   }
 
   private async refreshExt(): Promise<void> {
+    // A slow QuestDB (the client allows 8 s, polls are every 5 s) must not
+    // stack queries, or an older answer could land after a newer one.
+    if (this.extInFlight) return;
+    this.extInFlight = true;
     try {
       this.ext = (await this.opts.loadExt?.()) ?? [];
+      this.extFetchedAt = Date.now();
     } catch (err) {
-      // Keep the last good list; toExtCircuit marks it offline once it ages.
+      // Keep the last good list; ageExtCircuits takes it offline once the last
+      // good fetch is too old.
       this.log("warn", "extra circuits refresh failed", err instanceof Error ? err.message : err);
+    } finally {
+      this.extInFlight = false;
     }
+    // Publish the change (or the ageing) even if the panel is quiet.
+    this.dirty = true;
+    this.scheduleFlush();
   }
 
   private log(level: "info" | "warn" | "error", msg: string, extra?: unknown): void {
