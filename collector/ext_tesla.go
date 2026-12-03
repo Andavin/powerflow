@@ -224,7 +224,10 @@ func (s *wallConnectorSource) poll(ctx context.Context, now time.Time) ([]extLin
 	}
 	if wh, ok := s.keyFloat(vitals, "session_energy_wh"); ok {
 		sessS, hasS := vitals["session_s"].(float64)
-		newSession := hasS && s.hasSessionS && sessS < s.sessionS
+		// A session clock that went backwards marks a new session, but only if
+		// the energy shown could have been delivered in the new session's time:
+		// a clock reset on unplug with the old total retained must not recount it.
+		newSession := hasS && s.hasSessionS && sessS < s.sessionS && s.energy.plausibleSince(wh, sessS)
 		if hasS {
 			s.sessionS, s.hasSessionS = sessS, true
 		}

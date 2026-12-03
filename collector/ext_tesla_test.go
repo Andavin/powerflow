@@ -355,3 +355,28 @@ func TestWallConnectorSource_WarnsOnceWhenAKeyFieldIsMissing(t *testing.T) {
 		t.Errorf("warnings naming grid_v = %d, want exactly 1:\n%s", n, logs.String())
 	}
 }
+
+// If the session clock resets on unplug while the energy counter keeps the
+// last session's total, that total must not be counted again: a reset is only
+// believed when the energy shown could have been delivered in the new
+// session's time.
+func TestWallConnectorSource_SessionClockResetWithRetainedEnergyIsNotRecounted(t *testing.T) {
+	f, src := newTestSource(t, ExtSourceConfig{}) // no breaker rating: 100 kW ceiling
+	set := func(sessionS, wh string) {
+		b := loadFixtureText(t, "vitals")
+		b = strings.Replace(b, `"session_s": 1820`, `"session_s": `+sessionS, 1)
+		f.bodies["/api/1/vitals"] = strings.Replace(b, `"session_energy_wh": 5612.5`, `"session_energy_wh": `+wh, 1)
+	}
+	set("1820", "5612.5")
+	if _, err := src.poll(context.Background(), t0); err != nil {
+		t.Fatal(err)
+	}
+	set("0", "5612.5") // unplugged: clock reset, total retained
+	lines, err := src.poll(context.Background(), t0.Add(4*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage := linesFor(lines, "ext_power_usage"); len(usage) != 0 {
+		t.Errorf("retained session total counted again: %v", usage)
+	}
+}
