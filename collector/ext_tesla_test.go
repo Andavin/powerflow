@@ -230,3 +230,16 @@ func TestWallConnectorSource_UnreachableChargerWritesNothing(t *testing.T) {
 		t.Errorf("poll with vitals down: lines=%d err=%v, want no lines and an error", len(lines), err)
 	}
 }
+
+func TestWallConnectorSource_IdleChargerWritesZeroNotNegativeZero(t *testing.T) {
+	f, src := newTestSource(t, ExtSourceConfig{})
+	f.bodies["/api/1/vitals"] = strings.Replace(f.bodies["/api/1/vitals"], `"vehicle_current_a": 47.6`, `"vehicle_current_a": 0.0`, 1)
+	lines, err := src.poll(context.Background(), t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	circ := linesFor(lines, "ext_circuits")
+	if len(circ) != 1 || !strings.Contains(circ[0], " active_power=0,") {
+		t.Errorf("idle charger line = %v, want active_power=0", circ)
+	}
+}

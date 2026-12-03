@@ -202,7 +202,7 @@ func (s *wallConnectorSource) poll(ctx context.Context, now time.Time) ([]extLin
 	if okV && okA {
 		lines = append(lines, extLine{"ext_circuits", buildExtCircuitLine(s.circuit, extCircuitReading{
 			// The charger reports no watts; an EV charger's power factor is ~1.
-			activePower:    -math.Round(volts*amps*100) / 100,
+			activePower:    consumedWatts(volts, amps),
 			current:        amps,
 			voltage:        volts,
 			exportedEnergy: s.lifetimeWh,
@@ -254,4 +254,14 @@ func (s *wallConnectorSource) readStats(ctx context.Context, ver wallConnectorVe
 		s.lifetimeWh, s.hasLifetime = wh, true
 	}
 	return stats, nil
+}
+
+// consumedWatts is a load's power in SPAN's sign convention (negative while
+// consuming), rounded to 0.01 W. An idle load is 0, not -0.
+func consumedWatts(volts, amps float64) float64 {
+	w := math.Round(volts*amps*100) / 100
+	if w == 0 {
+		return 0
+	}
+	return -w
 }
