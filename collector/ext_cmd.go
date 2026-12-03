@@ -224,6 +224,11 @@ func verifyExtColumns(qw *QuestDBWriter) error {
 	for _, t := range extTables {
 		cols, err := qw.fetchColumnTypes(t.name)
 		if err != nil {
+			// QuestDB answers table_columns() for a table that doesn't exist
+			// yet with HTTP 400; ILP creates it on the first write.
+			if strings.Contains(err.Error(), "HTTP 400") {
+				continue
+			}
 			return fmt.Errorf("checking %s column types: %w", t.name, err)
 		}
 		live[t.name] = cols
