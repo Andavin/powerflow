@@ -223,3 +223,31 @@ type extLine struct {
 	table string
 	line  string
 }
+
+// extColumnMismatches compares live QuestDB column types (from table_columns)
+// with the ext tables' definitions. Columns not yet in QuestDB are fine: the
+// DDL creates them.
+func extColumnMismatches(liveByTable map[string]map[string]string) []columnTypeMismatch {
+	var out []columnTypeMismatch
+	for _, t := range extTables {
+		live := liveByTable[t.name]
+		want := map[string]string{}
+		for _, s := range t.symbols {
+			want[s] = "SYMBOL"
+		}
+		for _, c := range t.cols {
+			want[c.name] = c.typ.qddl()
+		}
+		names := make([]string, 0, len(want))
+		for n := range want {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			if got, ok := live[n]; ok && !strings.EqualFold(got, want[n]) {
+				out = append(out, columnTypeMismatch{Table: t.name, Column: n, Want: want[n], Got: strings.ToUpper(got)})
+			}
+		}
+	}
+	return out
+}

@@ -20,6 +20,8 @@ type fakeExtQuestDB struct {
 	mu     sync.Mutex
 	writes strings.Builder
 	ddl    []string
+	// liveTypes, when set, answers table_columns('<table>') queries.
+	liveTypes map[string][][2]string
 }
 
 func newFakeExtQuestDB(t *testing.T) (*fakeExtQuestDB, QuestDBConfig) {
@@ -34,7 +36,18 @@ func newFakeExtQuestDB(t *testing.T) (*fakeExtQuestDB, QuestDBConfig) {
 			f.writes.Write(b)
 			w.WriteHeader(http.StatusNoContent)
 		case "/exec":
-			f.ddl = append(f.ddl, r.URL.Query().Get("query"))
+			q := r.URL.Query().Get("query")
+			for table, cols := range f.liveTypes {
+				if strings.Contains(q, "table_columns('"+table+"')") {
+					var rows []string
+					for _, c := range cols {
+						rows = append(rows, `["`+c[0]+`","`+c[1]+`"]`)
+					}
+					_, _ = w.Write([]byte(`{"dataset":[` + strings.Join(rows, ",") + `]}`))
+					return
+				}
+			}
+			f.ddl = append(f.ddl, q)
 			_, _ = w.Write([]byte(`{"ddl":"OK"}`))
 		default:
 			http.NotFound(w, r)
@@ -141,5 +154,29 @@ func TestPollSource_StopsPollingAHaltedSource(t *testing.T) {
 	}
 	if src.polls != 1 {
 		t.Errorf("polls = %d, want 1", src.polls)
+	}
+}
+
+// ADD COLUMN IF NOT EXISTS never changes an existing column's type, so a type
+// changed in a later release would have QuestDB reject that table's rows on
+// every flush. Refuse to start instead, naming the column.
+func TestRunExt_RefusesToStartWhenALiveColumnTypeDiffers(t *testing.T) {
+	_, srv := newFakeWallConnector(t)
+	qdb, qcfg := newFakeExtQuestDB(t)
+	qdb.liveTypes = map[string][][2]string{
+		"wall_connector_stats": {{"device_id", "SYMBOL"}, {"energy_wh", "DOUBLE"}},
+	}
+	src := ExtSourceConfig{Type: "tesla-wall-connector", Address: strings.TrimPrefix(srv.URL, "http://")}
+	if err := src.resolve(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := runExt(ctx, &ExtConfig{QuestDB: qcfg, Sources: []ExtSourceConfig{src}}, quietLogger())
+	if err == nil || !strings.Contains(err.Error(), "wall_connector_stats.energy_wh") || !strings.Contains(err.Error(), "LONG") {
+		t.Errorf("runExt error = %v, want a refusal naming wall_connector_stats.energy_wh and its expected type LONG", err)
+	}
+	if got := qdb.written(); got != "" {
+		t.Errorf("wrote rows despite the type mismatch: %.200s", got)
 	}
 }

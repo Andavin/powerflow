@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -92,6 +93,9 @@ func runExt(ctx context.Context, cfg *ExtConfig, logger *slog.Logger) error {
 				return fmt.Errorf("ext table DDL failed: %w\n  statement: %s", err, ddl)
 			}
 		}
+	}
+	if err := verifyExtColumns(qw); err != nil {
+		return err
 	}
 
 	rows := make(chan []extLine, 64)
@@ -179,4 +183,30 @@ func pollSource(ctx context.Context, src extSource, interval time.Duration, rows
 			return
 		}
 	}
+}
+
+// verifyExtColumns refuses to start when an ext table's live column type
+// differs from its definition. ADD COLUMN IF NOT EXISTS never changes an
+// existing column, and QuestDB would reject that table's rows on every flush;
+// the quarantine can't help because ext rows are built whole.
+func verifyExtColumns(qw *QuestDBWriter) error {
+	live := map[string]map[string]string{}
+	for _, t := range extTables {
+		cols, err := qw.fetchColumnTypes(t.name)
+		if err != nil {
+			return fmt.Errorf("checking %s column types: %w", t.name, err)
+		}
+		live[t.name] = cols
+	}
+	mismatches := extColumnMismatches(live)
+	if len(mismatches) == 0 {
+		return nil
+	}
+	msgs := make([]string, len(mismatches))
+	for i, m := range mismatches {
+		msgs[i] = m.String()
+	}
+	return fmt.Errorf("ext table column types differ from what the collector writes, so QuestDB would reject those rows: %s "+
+		"(drop the column, or the table if its data is disposable, and restart: it is recreated with the right type)",
+		strings.Join(msgs, "; "))
 }
