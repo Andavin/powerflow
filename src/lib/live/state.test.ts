@@ -321,7 +321,7 @@ describe("buildSnapshot", () => {
 
 describe("buildSnapshot — extra circuits", () => {
   const charger = {
-    id: "tesla-wc-E4A25004000068",
+    id: "tesla-wc-TESTSERIAL0001",
     name: "Tesla Wall Connector",
     watts: 11505,
     relayState: "CLOSED",

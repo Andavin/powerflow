@@ -96,7 +96,7 @@ describe("QuestDbRepository", () => {
 describe("QuestDbRepository extra circuits", () => {
   const now = () => Date.parse("2026-12-03T20:05:40Z");
   const missingTable = (table: string) =>
-    new QuestDbError(`table does not exist [table=${table}]`, 400, "q");
+    new QuestDbError(`QuestDB 400: table does not exist [table=${table}]`, 400, "q");
 
   /** Like fakeClient, but a handler may throw (e.g. a table that doesn't exist). */
   function client(handlers: Array<[RegExp, Row[] | Error]>): QuestDbClient {

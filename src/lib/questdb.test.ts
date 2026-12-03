@@ -59,4 +59,26 @@ describe("createQuestDbClient", () => {
     });
     await expect(client.query("SELECT")).rejects.toThrow(/syntax/);
   });
+
+  // QuestDB's 400 body echoes the whole query before its "error" field; a long
+  // query pushed the error text past any fixed-length excerpt, so callers that
+  // match on it (a missing ext table) never saw it.
+  it("uses QuestDB's error field as the message on an HTTP error, however long the query", async () => {
+    const longSql = "SELECT ts, sum(exported_wh) wh FROM ext_power_usage WHERE " + "x".repeat(400);
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ query: longSql, error: "table does not exist [table=ext_power_usage]", position: 37 }),
+          { status: 400 },
+        ),
+    );
+    const client = createQuestDbClient("http://db:9000", {
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    const err = await client.query(longSql).catch((e) => e);
+    expect(err).toBeInstanceOf(QuestDbError);
+    expect(err.message).toBe("QuestDB 400: table does not exist [table=ext_power_usage]");
+    expect(err.status).toBe(400);
+  });
 });
+

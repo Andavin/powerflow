@@ -268,7 +268,7 @@ describe("toExtCircuit", () => {
   const now = Date.parse("2026-12-03T20:05:40Z");
   const row = {
     ts: "2026-12-03T20:05:38.347322Z",
-    circuit_id: "tesla-wc-E4A25004000068",
+    circuit_id: "tesla-wc-TESTSERIAL0001",
     name: "Tesla Wall Connector",
     active_power: -11504.92,
     breaker_rating: 60,
@@ -277,7 +277,7 @@ describe("toExtCircuit", () => {
   it("maps a fresh reading like a SPAN circuit, marked external and never controllable", () => {
     const c = toExtCircuit(row, now);
     expect(c).toMatchObject({
-      id: "tesla-wc-E4A25004000068",
+      id: "tesla-wc-TESTSERIAL0001",
       name: "Tesla Wall Connector",
       watts: 11505,
       isOn: true,
