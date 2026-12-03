@@ -89,3 +89,12 @@ func (c *sessionEnergyCounter) observeSession(wh float64, ts time.Time, newSessi
 	}
 	return extEnergyDelta{wh: delta, periodMs: periodMs, avgW: avgW}, true
 }
+
+// plausibleSince reports whether wh could have been delivered within seconds
+// without exceeding the power ceiling.
+func (c *sessionEnergyCounter) plausibleSince(wh, seconds float64) bool {
+	if wh <= 0 {
+		return true
+	}
+	return seconds > 0 && wh*3600/seconds <= c.ceilingW
+}

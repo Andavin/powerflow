@@ -244,10 +244,19 @@ func extColumnMismatches(liveByTable map[string]map[string]string) []columnTypeM
 		}
 		sort.Strings(names)
 		for _, n := range names {
-			if got, ok := live[n]; ok && !strings.EqualFold(got, want[n]) {
+			if got, ok := live[n]; ok && !sameColumnType(got, want[n]) {
 				out = append(out, columnTypeMismatch{Table: t.name, Column: n, Want: want[n], Got: strings.ToUpper(got)})
 			}
 		}
 	}
 	return out
+}
+
+// sameColumnType compares QuestDB type names. A legacy STRING column accepts
+// the VARCHAR values ILP sends, so it counts as a match.
+func sameColumnType(got, want string) bool {
+	if strings.EqualFold(got, want) {
+		return true
+	}
+	return strings.EqualFold(want, "VARCHAR") && strings.EqualFold(got, "STRING")
 }

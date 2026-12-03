@@ -22,6 +22,9 @@ type fakeExtQuestDB struct {
 	ddl    []string
 	// liveTypes, when set, answers table_columns('<table>') queries.
 	liveTypes map[string][][2]string
+	// noTables makes every table_columns query fail as QuestDB does for a
+	// table that doesn't exist.
+	noTables bool
 }
 
 func newFakeExtQuestDB(t *testing.T) (*fakeExtQuestDB, QuestDBConfig) {
@@ -37,6 +40,11 @@ func newFakeExtQuestDB(t *testing.T) (*fakeExtQuestDB, QuestDBConfig) {
 			w.WriteHeader(http.StatusNoContent)
 		case "/exec":
 			q := r.URL.Query().Get("query")
+			if f.noTables && strings.Contains(q, "table_columns(") {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"query":"...","error":"table does not exist [table=x]"}`))
+				return
+			}
 			for table, cols := range f.liveTypes {
 				if strings.Contains(q, "table_columns('"+table+"')") {
 					var rows []string
@@ -178,5 +186,57 @@ func TestRunExt_RefusesToStartWhenALiveColumnTypeDiffers(t *testing.T) {
 	}
 	if got := qdb.written(); got != "" {
 		t.Errorf("wrote rows despite the type mismatch: %.200s", got)
+	}
+}
+
+// A halted source must stay stopped. If the process exited once every source
+// had halted, compose would restart it and the new process would trust
+// whatever device answers first, undoing the serial check.
+func TestServeExt_StaysUpWhenEverySourceHalts(t *testing.T) {
+	_, qcfg := newFakeExtQuestDB(t)
+	qw, err := NewQuestDBWriter(qcfg, "", quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = serveExt(ctx, qw, []polledSource{{&haltingSource{}, 10 * time.Millisecond}}, 50*time.Millisecond, quietLogger())
+	if err != nil {
+		t.Fatalf("serveExt: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 250*time.Millisecond {
+		t.Errorf("serveExt returned after %s, before shutdown was asked for; it must stay up", elapsed)
+	}
+}
+
+// With create_tables off, the tables may not exist yet (ILP creates them on the
+// first write), and a legacy STRING column takes VARCHAR writes fine; neither
+// may block startup.
+func TestRunExt_ColumnCheckSkipsMissingTablesAndAcceptsStringForVarchar(t *testing.T) {
+	for name, setup := range map[string]func(*fakeExtQuestDB, *QuestDBConfig){
+		"tables not created yet": func(f *fakeExtQuestDB, c *QuestDBConfig) { f.noTables = true; c.CreateTables = false },
+		"legacy STRING column": func(f *fakeExtQuestDB, c *QuestDBConfig) {
+			f.liveTypes = map[string][][2]string{"wall_connector_stats": {{"firmware_version", "STRING"}}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, srv := newFakeWallConnector(t)
+			qdb, qcfg := newFakeExtQuestDB(t)
+			setup(qdb, &qcfg)
+			src := ExtSourceConfig{Type: "tesla-wall-connector", Address: strings.TrimPrefix(srv.URL, "http://")}
+			if err := src.resolve(); err != nil {
+				t.Fatal(err)
+			}
+			src.pollInterval = 20 * time.Millisecond
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			if err := runExt(ctx, &ExtConfig{QuestDB: qcfg, Sources: []ExtSourceConfig{src}}, quietLogger()); err != nil {
+				t.Fatalf("runExt refused to start: %v", err)
+			}
+			if !strings.Contains(qdb.written(), "ext_circuits,") {
+				t.Errorf("no rows written")
+			}
+		})
 	}
 }

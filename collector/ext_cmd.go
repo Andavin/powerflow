@@ -98,15 +98,33 @@ func runExt(ctx context.Context, cfg *ExtConfig, logger *slog.Logger) error {
 		return err
 	}
 
-	rows := make(chan []extLine, 64)
 	claims := newExtIDClaims()
-	var pollers sync.WaitGroup
+	sources := make([]polledSource, 0, len(cfg.Sources))
 	for _, sc := range cfg.Sources {
-		src := extModules[sc.Type].newSource(sc, logger, claims)
+		sources = append(sources, polledSource{extModules[sc.Type].newSource(sc, logger, claims), sc.pollInterval})
+	}
+	return serveExt(ctx, qw, sources, cfg.QuestDB.parsed, logger)
+}
+
+// polledSource is a source and how often to poll it.
+type polledSource struct {
+	src      extSource
+	interval time.Duration
+}
+
+// serveExt polls every source on its own interval and flushes rows to QuestDB
+// every flushEvery until ctx is done, then flushes what is left. It returns
+// only on shutdown: if every source has halted it stays up (writing nothing),
+// because exiting would let the supervisor restart it and the new process
+// would trust whatever device answers first.
+func serveExt(ctx context.Context, qw *QuestDBWriter, sources []polledSource, flushEvery time.Duration, logger *slog.Logger) error {
+	rows := make(chan []extLine, 64)
+	var pollers sync.WaitGroup
+	for _, ps := range sources {
 		pollers.Add(1)
 		go func() {
 			defer pollers.Done()
-			pollSource(ctx, src, sc.pollInterval, rows, logger.With("source", src.describe()))
+			pollSource(ctx, ps.src, ps.interval, rows, logger.With("source", ps.src.describe()))
 		}()
 	}
 	go func() {
@@ -114,14 +132,19 @@ func runExt(ctx context.Context, cfg *ExtConfig, logger *slog.Logger) error {
 		close(rows)
 	}()
 
-	ticker := time.NewTicker(cfg.QuestDB.parsed)
+	ticker := time.NewTicker(flushEvery)
 	defer ticker.Stop()
+	in, done := rows, ctx.Done()
 	for {
 		select {
-		case batch, ok := <-rows:
+		case batch, ok := <-in:
 			if !ok {
-				// Every poller has stopped (ctx done): write what is left.
-				return qw.Close()
+				if ctx.Err() != nil {
+					return qw.Close()
+				}
+				logger.Error("every source has stopped; staying up without writing so a restart cannot bypass the checks that stopped them")
+				in = nil // a nil channel never delivers: wait for shutdown below
+				continue
 			}
 			for _, l := range batch {
 				qw.emit(l.table, l.line)
@@ -130,6 +153,13 @@ func runExt(ctx context.Context, cfg *ExtConfig, logger *slog.Logger) error {
 			if err := qw.Flush(); err != nil {
 				logger.Warn("QuestDB flush failed; rows kept for retry", "error", err)
 			}
+		case <-done:
+			if in == nil {
+				return qw.Close()
+			}
+			// Pollers are stopping; keep draining until rows closes (and stop
+			// selecting on the closed done channel, which would spin).
+			done = nil
 		}
 	}
 }
@@ -194,6 +224,11 @@ func verifyExtColumns(qw *QuestDBWriter) error {
 	for _, t := range extTables {
 		cols, err := qw.fetchColumnTypes(t.name)
 		if err != nil {
+			// QuestDB answers table_columns() for a table that doesn't exist
+			// yet with HTTP 400; ILP creates it on the first write.
+			if strings.Contains(err.Error(), "HTTP 400") {
+				continue
+			}
 			return fmt.Errorf("checking %s column types: %w", t.name, err)
 		}
 		live[t.name] = cols
