@@ -72,3 +72,53 @@ func (c *wallConnectorClient) version(ctx context.Context) (wallConnectorVersion
 	}
 	return v, nil
 }
+
+// wallConnectorVitalsFields are the /vitals fields kept in wall_connector_vitals.
+var wallConnectorVitalsFields = []jsonField{
+	{"vehicle_connected", "vehicle_connected", qBoolean},
+	{"contactor_closed", "contactor_closed", qBoolean},
+	{"evse_state", "evse_state", qLong},
+	{"config_status", "config_status", qLong},
+	{"session_s", "session_s", qLong},
+	{"session_energy_wh", "session_energy_wh", qDouble},
+	{"grid_v", "grid_v", qDouble},
+	{"grid_hz", "grid_hz", qDouble},
+	{"vehicle_current_a", "vehicle_current_a", qDouble},
+	{"currentA_a", "current_a", qDouble},
+	{"currentB_a", "current_b", qDouble},
+	{"currentC_a", "current_c", qDouble},
+	{"currentN_a", "current_n", qDouble},
+	{"voltageA_v", "voltage_a", qDouble},
+	{"voltageB_v", "voltage_b", qDouble},
+	{"voltageC_v", "voltage_c", qDouble},
+	{"pcba_temp_c", "pcba_temp_c", qDouble},
+	{"handle_temp_c", "handle_temp_c", qDouble},
+	{"mcu_temp_c", "mcu_temp_c", qDouble},
+	{"pilot_high_v", "pilot_high_v", qDouble},
+	{"pilot_low_v", "pilot_low_v", qDouble},
+	{"prox_v", "prox_v", qDouble},
+	{"uptime_s", "uptime_s", qLong},
+	{"current_alerts", "current_alerts", qString},
+	{"evse_not_ready_reasons", "evse_not_ready_reasons", qString},
+}
+
+// wallConnectorStatsFields are the /lifetime, /wifi_status and /version fields
+// kept in wall_connector_stats (written about once a minute).
+var wallConnectorStatsFields = []jsonField{
+	{"energy_wh", "energy_wh", qLong},
+	{"charge_starts", "charge_starts", qLong},
+	{"charging_time_s", "charging_time_s", qLong},
+	{"contactor_cycles", "contactor_cycles", qLong},
+	{"contactor_cycles_loaded", "contactor_cycles_loaded", qLong},
+	{"connector_cycles", "connector_cycles", qLong},
+	{"alert_count", "alert_count", qLong},
+	{"thermal_foldbacks", "thermal_foldbacks", qLong},
+	{"avg_startup_temp", "avg_startup_temp", qDouble},
+	{"uptime_s", "uptime_s", qLong},
+	{"wifi_signal_strength", "wifi_signal_strength", qLong},
+	{"wifi_rssi", "wifi_rssi", qLong},
+	{"wifi_snr", "wifi_snr", qLong},
+	{"wifi_connected", "wifi_connected", qBoolean},
+	{"internet", "internet", qBoolean},
+	{"firmware_version", "firmware_version", qString},
+}
