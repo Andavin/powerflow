@@ -49,6 +49,21 @@ the SPAN collector. Design: docs/superpowers/specs/2026-12-03-ext-circuits-desig
   - `pnpm lint` is broken on main already (ESLint 10 vs eslint-plugin-react
     `getFilename`); CI doesn't run it. typecheck + vitest are the gates.
 
+- Independent reviews (2026-12-03): both "fix first", all findings fixed test-first.
+  - #53: stats failure no longer drops power/energy; ext column types verified at
+    startup (fatal on mismatch); duplicate device addresses rejected and circuit ids
+    claimed at runtime; reset `session_s` marks a new session; missing key fields
+    warned once; halted sources logged once and no longer polled; real charger
+    serial replaced by placeholders in tests/docs (it remains in pushed history).
+  - #54 blocker: QuestDB 400 messages were truncated JSON, so "table does not exist"
+    went unseen and every SPAN circuit history page would 500 on production (no ext
+    tables). Client now reports the body's `error` field; SPAN history read first.
+    Also: ext list ages offline when QuestDB polls fail; polls can't overlap.
+- Live charge test 2026-12-03 20:45–20:52Z (~11 kW): SPAN site − circuits 10.99 kW vs
+  charger V×A 11.09 kW (medians); ext_power_usage sum 1,245.3 Wh = session counter
+  delta exactly; V×A integral 1.4% below the counter. Historical: site − lugs over
+  Dec 2–3 integrates to 20.77 kWh / 6,540 s vs charger lifetime 20,768 Wh / 6,508 s.
+
 ## Next
 - PR 3: compose service + deploy (pin the image tag; never recreate the SPAN collector)
 - On the next real charge: check `grid_v × vehicle_current_a` against session_energy_wh deltas,

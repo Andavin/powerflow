@@ -127,7 +127,11 @@ an addition to it; adding them would double-count.
   polled from `ext_circuits` every 5 s. Flow (home/grid/solar/battery) untouched.
 - Per-circuit energy and per-circuit series: `power_usage` plus
   `ext_power_usage`.
-- An extra circuit with no reading for 2 minutes shows as Offline at 0 W.
+- An extra circuit with no reading for 2 minutes shows as Offline at 0 W; so
+  does every extra circuit if the dashboard's own QuestDB poll keeps failing
+  for 2 minutes. Polls never overlap.
+- A SPAN circuit's history is read from `power_usage` first; `ext_power_usage`
+  is read only when that has no rows, so the ext table can't break SPAN pages.
 - Extra circuits are never controllable (the relay route already refuses
   anything not SPAN-controllable).
 - A missing ext table (ext collector not deployed) means no extra circuits.
