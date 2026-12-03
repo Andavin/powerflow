@@ -24,7 +24,7 @@ the SPAN collector. Design: docs/superpowers/specs/2026-12-03-ext-circuits-desig
 - SPAN `power_flows.site` ≈ SPAN lugs ≈ sum of SPAN circuits: the charger is not in it.
 
 ## Progress
-- 🔄 PR 1: `span-collector ext` + Wall Connector module + ext tables (collector 5.3.0)
+- ✅ PR #53 (merged 2026-12-03, f9de989, after review → fixes → re-review "merge" ×2): `span-collector ext` + Wall Connector module + ext tables (collector 5.3.0)
   - TDD, 20+ new tests; full suite passes with -race (golang:1.24 via docker; no local Go)
   - Live run against the real charger into an isolated QuestDB (127.0.0.1:19000,
     container qdb-ext-e2e): all four tables written with explicit types; ~5 s cadence;
@@ -37,7 +37,7 @@ the SPAN collector. Design: docs/superpowers/specs/2026-12-03-ext-circuits-desig
   - Gotcha: build e2e binaries into the scratchpad, not collector/ (only
     `span-collector` is gitignored; a binary got committed once and was amended out).
 
-- 🔄 PR 2: dashboard — extra circuits in the live circuit list / top consumers
+- 🔄 PR #54 (re-review "merge"; merging): dashboard — extra circuits in the live circuit list / top consumers
   (polled from ext_circuits every 5 s), per-circuit energy and series; Offline pill
   after 2 min without a reading; missing ext tables = no extra circuits.
   - **Whole-home power is NOT changed**: SPAN's `site` already includes the charger
@@ -63,6 +63,13 @@ the SPAN collector. Design: docs/superpowers/specs/2026-12-03-ext-circuits-desig
   charger V×A 11.09 kW (medians); ext_power_usage sum 1,245.3 Wh = session counter
   delta exactly; V×A integral 1.4% below the counter. Historical: site − lugs over
   Dec 2–3 integrates to 20.77 kWh / 6,540 s vs charger lifetime 20,768 Wh / 6,508 s.
+
+- Second re-review round on #53 found a regression from the first fixes (all sources
+  halted → process exited → compose restart would trust any device); fixed: serveExt
+  stays up until shutdown. Also: session_s reset must be plausible for the energy
+  shown; column check skips missing tables and accepts STRING for VARCHAR.
+- The real charger serial remains in early #53 branch commits (public repo); kept
+  merge commits per the user's rule. Placeholders everywhere at the tip.
 
 ## Next
 - PR 3: compose service + deploy (pin the image tag; never recreate the SPAN collector)
