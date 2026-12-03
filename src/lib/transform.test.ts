@@ -11,6 +11,8 @@ import {
   homeSourceMix,
   num,
   batteryConnected,
+  toExtCircuit,
+  EXT_STALE_MS,
 } from "./transform";
 import type { TimeWindow } from "./time";
 
@@ -259,5 +261,37 @@ describe("homeSourceMix + circuitEnergyFromRows", () => {
     expect(out).toHaveLength(1);
     expect(out[0].kWh).toBe(42);
     expect(out[0].mix).toEqual(mix);
+  });
+});
+
+describe("toExtCircuit", () => {
+  const now = Date.parse("2026-12-03T20:05:40Z");
+  const row = {
+    ts: "2026-12-03T20:05:38.347322Z",
+    circuit_id: "tesla-wc-E4A25004000068",
+    name: "Tesla Wall Connector",
+    active_power: -11504.92,
+    breaker_rating: 60,
+  };
+
+  it("maps a fresh reading like a SPAN circuit, marked external and never controllable", () => {
+    const c = toExtCircuit(row, now);
+    expect(c).toMatchObject({
+      id: "tesla-wc-E4A25004000068",
+      name: "Tesla Wall Connector",
+      watts: 11505,
+      isOn: true,
+      space: null,
+      breakerRating: 60,
+      controllable: false,
+      external: true,
+      offline: false,
+    });
+  });
+
+  it("shows a circuit whose source stopped reporting as offline at 0 W", () => {
+    const stale = toExtCircuit(row, Date.parse(row.ts) + EXT_STALE_MS + 1);
+    expect(stale.offline).toBe(true);
+    expect(stale.watts).toBe(0);
   });
 });

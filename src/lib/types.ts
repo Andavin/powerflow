@@ -43,6 +43,10 @@ export interface Circuit {
    * circuit is not always-on. Never reflects the app's own control flag.
    */
   controllable: boolean;
+  /** A load outside the SPAN panel (ext_circuits), e.g. a Tesla Wall Connector. */
+  external?: boolean;
+  /** External only: its source has stopped reporting (watts then reads 0). */
+  offline?: boolean;
 }
 
 export interface TopConsumer {
