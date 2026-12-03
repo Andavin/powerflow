@@ -24,7 +24,18 @@ the SPAN collector. Design: docs/superpowers/specs/2026-12-03-ext-circuits-desig
 - SPAN `power_flows.site` ≈ SPAN lugs ≈ sum of SPAN circuits: the charger is not in it.
 
 ## Progress
-- 🔄 PR 1: `span-collector ext` + Wall Connector module + ext tables
+- 🔄 PR 1: `span-collector ext` + Wall Connector module + ext tables (collector 5.3.0)
+  - TDD, 20+ new tests; full suite passes with -race (golang:1.24 via docker; no local Go)
+  - Live run against the real charger into an isolated QuestDB (127.0.0.1:19000,
+    container qdb-ext-e2e): all four tables written with explicit types; ~5 s cadence;
+    stats once a minute. Found and fixed: idle power written as -0.
+  - Energy: deltas from session_energy_wh; period = real time between received
+    readings (missed polls bridged); gaps > 5 min not bridged (baseline restarts,
+    lifetime counter in wall_connector_stats allows a backfill). User asked for this
+    on 2026-12-03 because the charger's Wi-Fi is weak. SPAN collector has no gap cap,
+    only the power ceiling.
+  - Gotcha: build e2e binaries into the scratchpad, not collector/ (only
+    `span-collector` is gitignored; a binary got committed once and was amended out).
 
 ## Next
 - PR 2: dashboard merge (circuits, energy, series, whole-home, hourly view)
