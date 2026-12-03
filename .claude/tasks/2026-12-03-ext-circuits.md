@@ -37,7 +37,7 @@ the SPAN collector. Design: docs/superpowers/specs/2026-12-03-ext-circuits-desig
   - Gotcha: build e2e binaries into the scratchpad, not collector/ (only
     `span-collector` is gitignored; a binary got committed once and was amended out).
 
-- 🔄 PR #54 (re-review "merge"; merging): dashboard — extra circuits in the live circuit list / top consumers
+- ✅ PR #54 (merged 2026-12-03, 590d1d5, after review → fixes → re-review "merge"): dashboard — extra circuits in the live circuit list / top consumers
   (polled from ext_circuits every 5 s), per-circuit energy and series; Offline pill
   after 2 min without a reading; missing ext tables = no extra circuits.
   - **Whole-home power is NOT changed**: SPAN's `site` already includes the charger
@@ -71,7 +71,23 @@ the SPAN collector. Design: docs/superpowers/specs/2026-12-03-ext-circuits-desig
 - The real charger serial remains in early #53 branch commits (public repo); kept
   merge commits per the user's rule. Placeholders everywhere at the tip.
 
+- ✅ Images published: collector 5.3.0, dashboard (main 590d1d5).
+- ✅ Deploy staged 2026-12-03 (production stack at /opt/span-stats, not a repo):
+  `powerflow-ext` service added to compose.yml, pinned to collector
+  `${EXT_COLLECTOR_TAG:-5.3.0}`, hardened like the loggers (read_only, cap_drop ALL,
+  128m), volume `pf-ext-spool`; `config/ext-circuits.yml` created (breaker_rating 60:
+  48 A max draw needs ≥60 A). Backup: compose.yml.bak-<timestamp>. Config parse
+  verified with the merged binary. The owner pulls and deploys when ready; nothing
+  started yet.
+- ✅ Power formula checked on a live charge (2026-12-03 20:45–20:52Z): V×A integrates
+  1.4% below session_energy_wh; SPAN site − circuits ≈ charger power.
+- Merges: the owner prefers squash merges (decided after #53/#54 landed as merge commits).
+
 ## Next
-- PR 3: compose service + deploy (pin the image tag; never recreate the SPAN collector)
-- On the next real charge: check `grid_v × vehicle_current_a` against session_energy_wh deltas,
-  and that SPAN site − SPAN circuits ≈ the charger's power
+- After deploy: confirm rows in ext_circuits / ext_power_usage, the charger in
+  Powerflow's Circuits and Stats, and Offline after stopping powerflow-ext.
+- On unplug: check whether session_energy_wh keeps the total and session_s resets
+  (the code handles both; observing it confirms the plausibility guard is enough).
+- Breaker size not confirmed by the owner (60 A assumed).
+- Pre-existing, not from this work: year-range circuit energy/series queries time out
+  at 8 s on production (`power_usage`), found by the #54 reviewer.
