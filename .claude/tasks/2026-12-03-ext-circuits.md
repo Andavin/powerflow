@@ -37,7 +37,19 @@ the SPAN collector. Design: docs/superpowers/specs/2026-12-03-ext-circuits-desig
   - Gotcha: build e2e binaries into the scratchpad, not collector/ (only
     `span-collector` is gitignored; a binary got committed once and was amended out).
 
+- 🔄 PR 2: dashboard — extra circuits in the live circuit list / top consumers
+  (polled from ext_circuits every 5 s), per-circuit energy and series; Offline pill
+  after 2 min without a reading; missing ext tables = no extra circuits.
+  - **Whole-home power is NOT changed**: SPAN's `site` already includes the charger
+    (2026-12-03T04:30Z: site 17.5 kW vs SPAN circuits/upstream lugs 5.6 kW; the
+    11.8 kW gap is the charger at ~48 A). SPAN's grid reading covers the whole
+    service, `site` is derived from it. Adding ext circuits would double-count.
+  - No hourly view needed (circuit energy reads raw usage tables for every range).
+  - Queries verified against the isolated QuestDB.
+  - `pnpm lint` is broken on main already (ESLint 10 vs eslint-plugin-react
+    `getFilename`); CI doesn't run it. typecheck + vitest are the gates.
+
 ## Next
-- PR 2: dashboard merge (circuits, energy, series, whole-home, hourly view)
 - PR 3: compose service + deploy (pin the image tag; never recreate the SPAN collector)
-- On the first real charge: check power formula and whether SPAN battery/grid see the charger
+- On the next real charge: check `grid_v × vehicle_current_a` against session_energy_wh deltas,
+  and that SPAN site − SPAN circuits ≈ the charger's power
