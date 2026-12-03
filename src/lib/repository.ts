@@ -11,6 +11,9 @@ import {
   circuitEnergySql,
   circuitSeriesSql,
   circuitsLatestSql,
+  extCircuitEnergySql,
+  extCircuitSeriesSql,
+  extCircuitsLatestSql,
   flowSeriesSql,
   flowTotalsSql,
   latestBatterySql,
@@ -26,8 +29,11 @@ import {
   num,
   seriesFromFlowRows,
   toCircuits,
+  toExtCircuit,
   toFlowSnapshot,
+  type Row,
 } from "./transform";
+import { QuestDbError } from "./questdb";
 
 export interface SocPoint {
   ts: string;
@@ -37,7 +43,10 @@ export interface SocPoint {
 /** Read model the API routes depend on. Mockable for tests / demo. */
 export interface Repository {
   getFlow(): Promise<FlowSnapshot>;
+  /** SPAN circuits' latest state (the live path's circuit metadata). */
   getCircuits(): Promise<Circuit[]>;
+  /** Latest reading of each extra circuit (loads outside SPAN); [] if none. */
+  getExtCircuits(): Promise<Circuit[]>;
   getEnergySeries(source: StatSource, window: TimeWindow): Promise<EnergySeries>;
   getSocSeries(window: TimeWindow): Promise<SocPoint[]>;
   getCircuitEnergy(window: TimeWindow): Promise<CircuitEnergy[]>;
@@ -100,6 +109,26 @@ export class QuestDbRepository implements Repository {
     return toCircuits(rows).sort((a, b) => b.watts - a.watts);
   }
 
+  async getExtCircuits(): Promise<Circuit[]> {
+    const rows = await this.queryExt(extCircuitsLatestSql());
+    const now = this.now();
+    return rows.map((r) => toExtCircuit(r, now)).sort((a, b) => b.watts - a.watts);
+  }
+
+  /**
+   * Query an ext_* table. Those tables exist only once the collector's `ext`
+   * subcommand has run, so a missing table means "no extra circuits", not an
+   * error. Every other failure still surfaces.
+   */
+  private async queryExt(sql: string): Promise<Row[]> {
+    try {
+      return await this.client.query(sql);
+    } catch (err) {
+      if (err instanceof QuestDbError && /table does not exist/i.test(err.message)) return [];
+      throw err;
+    }
+  }
+
   async getEnergySeries(
     source: StatSource,
     window: TimeWindow,
@@ -120,19 +149,28 @@ export class QuestDbRepository implements Repository {
 
   async getCircuitEnergy(window: TimeWindow): Promise<CircuitEnergy[]> {
     const device = await this.device();
-    const [circuitRows, totalsRows] = await Promise.all([
+    const [circuitRows, extRows, totalsRows] = await Promise.all([
       this.client.query(circuitEnergySql(window, device)),
+      this.queryExt(extCircuitEnergySql(window)),
       this.client.query(flowTotalsSql(window, device)),
     ]);
     const mix = totalsRows[0]
       ? homeSourceMix(totalsRows[0])
       : { solar: 0, battery: 0, grid: 0 };
-    return circuitEnergyFromRows(circuitRows, mix);
+    // ext_power_usage mirrors power_usage, so both rank together.
+    return circuitEnergyFromRows([...circuitRows, ...extRows], mix);
   }
 
   async getCircuitSeries(circuitId: string, window: TimeWindow): Promise<EnergySeries> {
     const device = await this.device();
-    const rows = await this.client.query(circuitSeriesSql(circuitId, window, this.timezone, device));
-    return circuitSeriesFromRows(rows, window);
+    // A circuit id is either SPAN's or an extra circuit's, never both. Read
+    // SPAN's table first and fall back to ext_power_usage only when it has no
+    // rows, so a SPAN circuit's history never depends on the ext table.
+    const spanRows = await this.client.query(
+      circuitSeriesSql(circuitId, window, this.timezone, device),
+    );
+    if (spanRows.length > 0) return circuitSeriesFromRows(spanRows, window);
+    const extRows = await this.queryExt(extCircuitSeriesSql(circuitId, window, this.timezone));
+    return circuitSeriesFromRows(extRows, window);
   }
 }

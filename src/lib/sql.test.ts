@@ -11,6 +11,9 @@ import {
   circuitSeriesSql,
   flowTotalsSql,
   freshnessSql,
+  extCircuitsLatestSql,
+  extCircuitEnergySql,
+  extCircuitSeriesSql,
 } from "./sql";
 import type { TimeWindow } from "./time";
 
@@ -127,6 +130,32 @@ describe("circuitSeriesSql", () => {
   });
   it("escapes the circuit id", () => {
     expect(circuitSeriesSql("a'b", WINDOW, TZ, null)).toContain("node_id = 'a''b'");
+  });
+});
+
+describe("extra-circuit queries", () => {
+  // Extra circuits come from devices outside SPAN, so they are never filtered
+  // by the SPAN device id.
+  it("reads the latest reading of every extra circuit, with its timestamp", () => {
+    const sql = extCircuitsLatestSql();
+    expect(sql).toContain("FROM ext_circuits LATEST ON ts PARTITION BY circuit_id");
+    expect(sql).toMatch(/SELECT ts, circuit_id, name, active_power, breaker_rating/);
+    expect(sql).not.toContain("device_id =");
+  });
+  it("sums extra-circuit energy from ext_power_usage within the window", () => {
+    const sql = extCircuitEnergySql(WINDOW);
+    expect(sql).toContain("FROM ext_power_usage");
+    expect(sql).toContain("node_type = 'circuit'");
+    expect(sql).toContain("GROUP BY node_id, name");
+    expect(sql).toContain(`ts >= '${WINDOW.from}'`);
+    expect(sql).not.toContain("device_id =");
+  });
+  it("samples one extra circuit's energy like a SPAN circuit's", () => {
+    const sql = extCircuitSeriesSql("tesla-wc-E4A2'5", WINDOW, TZ);
+    expect(sql).toContain("FROM ext_power_usage");
+    expect(sql).toContain("node_id = 'tesla-wc-E4A2''5'");
+    expect(sql).toContain("SAMPLE BY 1h FILL(0)");
+    expect(sql).not.toContain("device_id =");
   });
 });
 

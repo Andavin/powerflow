@@ -101,6 +101,10 @@ export class MockRepository implements Repository {
     })).sort((a, b) => b.watts - a.watts);
   }
 
+  async getExtCircuits(): Promise<Circuit[]> {
+    return [];
+  }
+
   async getEnergySeries(
     source: StatSource,
     window: TimeWindow,

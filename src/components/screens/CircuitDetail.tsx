@@ -161,7 +161,7 @@ function RelayControl({ circuit, enabled }: { circuit: Circuit; enabled: boolean
   }, []);
 
   if (!controllable) {
-    return <StatusPill on={circuit.isOn} />;
+    return <StatusPill on={circuit.isOn} offline={circuit.offline} />;
   }
 
   async function commit(target: boolean) {

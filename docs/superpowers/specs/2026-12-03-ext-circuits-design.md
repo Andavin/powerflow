@@ -13,7 +13,8 @@ it toward whole-home power, without touching the SPAN collector.
 ## Goals
 
 - Any load outside SPAN can be added by config, read by a per-type module.
-- In Powerflow it looks like another circuit and adds to whole-home power.
+- In Powerflow it looks like another circuit and is part of whole-home power
+  (which, for loads behind the Tesla Gateway, SPAN already measures).
 - Adding a new source needs a module and a config entry, nothing else: no new
   tables, no dashboard changes.
 
@@ -114,10 +115,28 @@ Local HTTP API, no auth: `/api/1/version` (serial, firmware), `/api/1/vitals`,
 
 ### Dashboard (separate PR)
 
-Circuit list, per-circuit energy and per-circuit series read SPAN plus `ext_*`.
-Whole-home power = SPAN `site` + the sum of extra circuits' power. Long-range
-charts get an hourly view of extra-circuit power beside `power_flows_1h`. An
-extra circuit that stops reporting is shown as offline.
+Correction found while building (2026-12-03): SPAN's whole-home power
+(`power_flows.site`) **already includes** the Wall Connector. During a charge at
+2026-12-03T04:30Z, `site` read 17.5 kW while SPAN's circuits (and its upstream
+lugs) summed to 5.6 kW; the 11.8 kW difference is the charger at ~48 A. SPAN's
+grid reading covers the whole service (Tesla Gateway meter), and `site` is
+derived from it. So extra circuits are a **breakdown** of whole-home power, not
+an addition to it; adding them would double-count.
+
+- Circuit list and top consumers (live): SPAN circuits plus extra circuits,
+  polled from `ext_circuits` every 5 s. Flow (home/grid/solar/battery) untouched.
+- Per-circuit energy and per-circuit series: `power_usage` plus
+  `ext_power_usage`.
+- An extra circuit with no reading for 2 minutes shows as Offline at 0 W; so
+  does every extra circuit if the dashboard's own QuestDB poll keeps failing
+  for 2 minutes. Polls never overlap.
+- A SPAN circuit's history is read from `power_usage` first; `ext_power_usage`
+  is read only when that has no rows, so the ext table can't break SPAN pages.
+- Extra circuits are never controllable (the relay route already refuses
+  anything not SPAN-controllable).
+- A missing ext table (ext collector not deployed) means no extra circuits.
+- No hourly view is needed: whole-home series are unchanged, and circuit energy
+  already reads the raw usage tables for every range.
 
 ## Left to the builder
 

@@ -24,7 +24,7 @@ the SPAN collector. Design: docs/superpowers/specs/2026-12-03-ext-circuits-desig
 - SPAN `power_flows.site` ≈ SPAN lugs ≈ sum of SPAN circuits: the charger is not in it.
 
 ## Progress
-- 🔄 PR 1: `span-collector ext` + Wall Connector module + ext tables (collector 5.3.0)
+- ✅ PR #53 (merged 2026-12-03, f9de989, after review → fixes → re-review "merge" ×2): `span-collector ext` + Wall Connector module + ext tables (collector 5.3.0)
   - TDD, 20+ new tests; full suite passes with -race (golang:1.24 via docker; no local Go)
   - Live run against the real charger into an isolated QuestDB (127.0.0.1:19000,
     container qdb-ext-e2e): all four tables written with explicit types; ~5 s cadence;
@@ -37,7 +37,41 @@ the SPAN collector. Design: docs/superpowers/specs/2026-12-03-ext-circuits-desig
   - Gotcha: build e2e binaries into the scratchpad, not collector/ (only
     `span-collector` is gitignored; a binary got committed once and was amended out).
 
+- 🔄 PR #54 (re-review "merge"; merging): dashboard — extra circuits in the live circuit list / top consumers
+  (polled from ext_circuits every 5 s), per-circuit energy and series; Offline pill
+  after 2 min without a reading; missing ext tables = no extra circuits.
+  - **Whole-home power is NOT changed**: SPAN's `site` already includes the charger
+    (2026-12-03T04:30Z: site 17.5 kW vs SPAN circuits/upstream lugs 5.6 kW; the
+    11.8 kW gap is the charger at ~48 A). SPAN's grid reading covers the whole
+    service, `site` is derived from it. Adding ext circuits would double-count.
+  - No hourly view needed (circuit energy reads raw usage tables for every range).
+  - Queries verified against the isolated QuestDB.
+  - `pnpm lint` is broken on main already (ESLint 10 vs eslint-plugin-react
+    `getFilename`); CI doesn't run it. typecheck + vitest are the gates.
+
+- Independent reviews (2026-12-03): both "fix first", all findings fixed test-first.
+  - #53: stats failure no longer drops power/energy; ext column types verified at
+    startup (fatal on mismatch); duplicate device addresses rejected and circuit ids
+    claimed at runtime; reset `session_s` marks a new session; missing key fields
+    warned once; halted sources logged once and no longer polled; real charger
+    serial replaced by placeholders in tests/docs (it remains in pushed history).
+  - #54 blocker: QuestDB 400 messages were truncated JSON, so "table does not exist"
+    went unseen and every SPAN circuit history page would 500 on production (no ext
+    tables). Client now reports the body's `error` field; SPAN history read first.
+    Also: ext list ages offline when QuestDB polls fail; polls can't overlap.
+- Live charge test 2026-12-03 20:45–20:52Z (~11 kW): SPAN site − circuits 10.99 kW vs
+  charger V×A 11.09 kW (medians); ext_power_usage sum 1,245.3 Wh = session counter
+  delta exactly; V×A integral 1.4% below the counter. Historical: site − lugs over
+  Dec 2–3 integrates to 20.77 kWh / 6,540 s vs charger lifetime 20,768 Wh / 6,508 s.
+
+- Second re-review round on #53 found a regression from the first fixes (all sources
+  halted → process exited → compose restart would trust any device); fixed: serveExt
+  stays up until shutdown. Also: session_s reset must be plausible for the energy
+  shown; column check skips missing tables and accepts STRING for VARCHAR.
+- The real charger serial remains in early #53 branch commits (public repo); kept
+  merge commits per the user's rule. Placeholders everywhere at the tip.
+
 ## Next
-- PR 2: dashboard merge (circuits, energy, series, whole-home, hourly view)
 - PR 3: compose service + deploy (pin the image tag; never recreate the SPAN collector)
-- On the first real charge: check power formula and whether SPAN battery/grid see the charger
+- On the next real charge: check `grid_v × vehicle_current_a` against session_energy_wh deltas,
+  and that SPAN site − SPAN circuits ≈ the charger's power

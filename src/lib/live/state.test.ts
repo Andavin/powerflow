@@ -318,3 +318,40 @@ describe("buildSnapshot", () => {
     expect(by("unknownc").controllable).toBe(false); // no settable info → deny
   });
 });
+
+describe("buildSnapshot — extra circuits", () => {
+  const charger = {
+    id: "tesla-wc-TESTSERIAL0001",
+    name: "Tesla Wall Connector",
+    watts: 11505,
+    relayState: "CLOSED",
+    isOn: true,
+    space: null,
+    breakerRating: 60,
+    sheddable: false,
+    alwaysOn: false,
+    controllable: false,
+    external: true,
+    offline: false,
+  };
+
+  it("lists extra circuits with the SPAN circuits and ranks them in top consumers", () => {
+    const s = emptyLiveState();
+    s.circuitWatts.set(CIRCUIT, 450);
+    const snap = buildSnapshot(s, new Map(), Date.parse("2026-12-03T20:05:40Z"), [charger]);
+    expect(snap.circuits.map((c) => c.id)).toEqual([charger.id, CIRCUIT]);
+    expect(snap.circuits[0]).toMatchObject({ external: true, controllable: false });
+    expect(snap.top[0]).toMatchObject({ id: charger.id, watts: 11505 });
+  });
+
+  // SPAN's whole-home power already includes loads on the Tesla Gateway, so an
+  // extra circuit is a breakdown of it, never added on top.
+  it("leaves whole-home power untouched", () => {
+    const s = emptyLiveState();
+    s.flow.site = 17504;
+    s.flow.grid = -22439;
+    s.flow.battery = 4935;
+    const withExt = buildSnapshot(s, new Map(), 0, [charger]);
+    expect(withExt.flow).toEqual(buildSnapshot(s, new Map(), 0).flow);
+  });
+});

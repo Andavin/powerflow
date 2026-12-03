@@ -52,11 +52,16 @@ export function createQuestDbClient(
         } catch {
           /* ignore */
         }
-        throw new QuestDbError(
-          `QuestDB ${res.status}: ${detail.slice(0, 300)}`,
-          res.status,
-          sql,
-        );
+        // QuestDB's error body is JSON that echoes the query before its
+        // "error" field, so prefer that field; fall back to an excerpt.
+        let message = detail.slice(0, 300);
+        try {
+          const parsed = JSON.parse(detail) as { error?: unknown };
+          if (typeof parsed.error === "string" && parsed.error) message = parsed.error;
+        } catch {
+          /* not JSON: keep the excerpt */
+        }
+        throw new QuestDbError(`QuestDB ${res.status}: ${message}`, res.status, sql);
       }
       const body = (await res.json()) as QuestDbResponse & { error?: string };
       if (body.error) throw new QuestDbError(body.error, res.status, sql);

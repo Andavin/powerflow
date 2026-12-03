@@ -314,11 +314,17 @@ export function applyMessage(
  * Build a client-facing snapshot from current state + circuit metadata
  * (id → Circuit, looked up from QuestDB). Live MQTT values (watts, relay)
  * override the metadata; metadata supplies names, panel slot, breaker, flags.
+ *
+ * `ext` are the extra circuits (loads outside SPAN, from ext_circuits). They
+ * join the circuit list and top consumers but never the flow: SPAN's
+ * whole-home power already includes them (its grid reading covers the whole
+ * service), so they break it down rather than add to it.
  */
 export function buildSnapshot(
   state: LiveState,
   meta: Map<string, Circuit>,
   nowMs: number = Date.now(),
+  ext: Circuit[] = [],
 ): LiveSnapshot {
   const ts = new Date(nowMs).toISOString();
   const flow = toFlowSnapshot(
@@ -377,8 +383,13 @@ export function buildSnapshot(
         alwaysOn,
         controllable: settable && !alwaysOn,
       };
-    })
-    .sort((a, b) => b.watts - a.watts);
+    });
+  for (const c of ext) {
+    // Extra circuit ids are source-prefixed and cannot collide with SPAN's;
+    // if one ever did, the panel's own circuit wins.
+    if (!ids.has(c.id)) circuits.push(c);
+  }
+  circuits.sort((a, b) => b.watts - a.watts);
 
   return { ts, flow, top: topConsumers(circuits, 5), circuits };
 }

@@ -150,6 +150,14 @@ export function circuitsLatestSql(deviceId: string | null): string {
 }
 
 /**
+ * Latest reading of every extra circuit (loads outside SPAN). `ts` is selected
+ * so a circuit whose source stopped reporting can be shown as offline.
+ */
+export function extCircuitsLatestSql(): string {
+  return "SELECT ts, circuit_id, name, active_power, breaker_rating FROM ext_circuits LATEST ON ts PARTITION BY circuit_id";
+}
+
+/**
  * Source power series, bucketed and timezone-aligned.
  *
  * Returns, per bucket: average watts for each source plus the charge/discharge
@@ -188,11 +196,24 @@ export function circuitEnergySql(
   window: TimeWindow,
   deviceId: string | null,
 ): string {
+  return energyByCircuitSql("power_usage", window, deviceId);
+}
+
+/**
+ * Per-circuit energy of the extra circuits (loads outside SPAN, written by the
+ * collector's `ext` subcommand). Same shape as {@link circuitEnergySql}; never
+ * filtered by the SPAN device id, since those devices are not the panel.
+ */
+export function extCircuitEnergySql(window: TimeWindow): string {
+  return energyByCircuitSql("ext_power_usage", window, null);
+}
+
+function energyByCircuitSql(table: string, window: TimeWindow, deviceId: string | null): string {
   const w = where([deviceEq(deviceId), timeRange(window), "node_type = 'circuit'"]);
   return (
     // A circuit's consumption energy is in exported_wh (delivered to the load).
     `SELECT node_id, name, sum(imported_wh) imported_wh, sum(exported_wh) exported_wh ` +
-    `FROM power_usage ${w} GROUP BY node_id, name ORDER BY exported_wh DESC`
+    `FROM ${table} ${w} GROUP BY node_id, name ORDER BY exported_wh DESC`
   );
 }
 
@@ -220,6 +241,21 @@ export function circuitSeriesSql(
   tz: string,
   deviceId: string | null,
 ): string {
+  return circuitSeriesFromSql("power_usage", circuitId, window, tz, deviceId);
+}
+
+/** {@link circuitSeriesSql} for an extra circuit (ext_power_usage). */
+export function extCircuitSeriesSql(circuitId: string, window: TimeWindow, tz: string): string {
+  return circuitSeriesFromSql("ext_power_usage", circuitId, window, tz, null);
+}
+
+function circuitSeriesFromSql(
+  table: string,
+  circuitId: string,
+  window: TimeWindow,
+  tz: string,
+  deviceId: string | null,
+): string {
   const w = where([
     deviceEq(deviceId),
     `node_id = '${escapeLiteral(circuitId)}'`,
@@ -228,7 +264,7 @@ export function circuitSeriesSql(
   ]);
   const unit = sampleByUnit(window.bucket);
   return (
-    `SELECT ts, sum(exported_wh) wh FROM power_usage ${w} ` +
+    `SELECT ts, sum(exported_wh) wh FROM ${table} ${w} ` +
     `SAMPLE BY ${unit} FILL(0) ALIGN TO CALENDAR TIME ZONE '${escapeLiteral(tz)}'`
   );
 }

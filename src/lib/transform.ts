@@ -130,6 +130,47 @@ export function toCircuit(row: Row): Circuit {
   };
 }
 
+/**
+ * How long an extra circuit may go without a reading before it is shown as
+ * offline. Sources poll every few seconds; this rides out a weak-Wi-Fi blip.
+ */
+export const EXT_STALE_MS = 2 * 60_000;
+
+/**
+ * Normalise an `ext_circuits` row (a load outside SPAN). Same sign convention
+ * as a SPAN circuit. Extra circuits have no relay and no panel slot, and are
+ * never controllable from the app.
+ */
+export function toExtCircuit(row: Row, nowMs: number): Circuit {
+  const ts = Date.parse(str(row.ts) ?? "");
+  const offline = !Number.isFinite(ts) || nowMs - ts > EXT_STALE_MS;
+  return {
+    id: str(row.circuit_id) ?? "",
+    name: str(row.name) ?? "Unknown",
+    watts: offline ? 0 : Math.round(-num0(row.active_power)),
+    relayState: "CLOSED",
+    isOn: true,
+    space: null,
+    breakerRating: num(row.breaker_rating),
+    sheddable: false,
+    alwaysOn: false,
+    controllable: false,
+    external: true,
+    offline,
+  };
+}
+
+/**
+ * Extra circuits as of `nowMs`, given the time of the last successful fetch.
+ * A fetched list is only as fresh as that fetch: if fetching keeps failing
+ * (QuestDB down), every entry goes offline at 0 W once it is older than
+ * {@link EXT_STALE_MS}, instead of showing its last reading forever.
+ */
+export function ageExtCircuits(ext: Circuit[], fetchedAtMs: number, nowMs: number): Circuit[] {
+  if (nowMs - fetchedAtMs <= EXT_STALE_MS) return ext;
+  return ext.map((c) => ({ ...c, watts: 0, offline: true }));
+}
+
 export function toCircuits(rows: Row[]): Circuit[] {
   return rows.map(toCircuit);
 }

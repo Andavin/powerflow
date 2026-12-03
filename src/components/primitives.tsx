@@ -140,14 +140,19 @@ export function Wordmark({ size = "sm" }: { size?: "sm" | "lg" }) {
 }
 
 /** Small On/Off status chip for a circuit relay. */
-export function StatusPill({ on }: { on: boolean }) {
+/**
+ * On/Off pill. `offline` (an extra circuit whose source stopped reporting)
+ * overrides it: its power is unknown, so neither On nor Off would be true.
+ */
+export function StatusPill({ on, offline = false }: { on: boolean; offline?: boolean }) {
+  const active = on && !offline;
   return (
     <span
       className={`rounded-sm px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
-        on ? "bg-positive/15 text-positive" : "bg-surface-3 text-faint"
+        active ? "bg-positive/15 text-positive" : "bg-surface-3 text-faint"
       }`}
     >
-      {on ? "On" : "Off"}
+      {offline ? "Offline" : on ? "On" : "Off"}
     </span>
   );
 }
