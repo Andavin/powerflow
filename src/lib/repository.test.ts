@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { QuestDbRepository } from "./repository";
 import { MockRepository } from "./mock";
-import type { QuestDbClient } from "./questdb";
+import { QuestDbError, type QuestDbClient } from "./questdb";
 import type { Row } from "./transform";
 import type { TimeWindow } from "./time";
 
@@ -90,6 +90,89 @@ describe("QuestDbRepository", () => {
     });
     const series = await repo.getEnergySeries("solar", WINDOW);
     expect(series.points[0].kWh).toBe(2);
+  });
+});
+
+describe("QuestDbRepository extra circuits", () => {
+  const now = () => Date.parse("2026-12-03T20:05:40Z");
+  const missingTable = (table: string) =>
+    new QuestDbError(`table does not exist [table=${table}]`, 400, "q");
+
+  /** Like fakeClient, but a handler may throw (e.g. a table that doesn't exist). */
+  function client(handlers: Array<[RegExp, Row[] | Error]>): QuestDbClient {
+    return {
+      async query(sql: string) {
+        for (const [re, out] of handlers) {
+          if (re.test(sql)) {
+            if (out instanceof Error) throw out;
+            return out;
+          }
+        }
+        return [];
+      },
+    };
+  }
+
+  it("getExtCircuits returns the latest reading of each extra circuit", async () => {
+    const repo = new QuestDbRepository(
+      client([[/FROM ext_circuits/, [
+        { ts: "2026-12-03T20:05:38Z", circuit_id: "tesla-wc-1", name: "Tesla Wall Connector", active_power: -11504.9, breaker_rating: 60 },
+      ]]]),
+      { timezone: TZ, deviceId: "dev1", now },
+    );
+    const ext = await repo.getExtCircuits();
+    expect(ext).toHaveLength(1);
+    expect(ext[0]).toMatchObject({ id: "tesla-wc-1", watts: 11505, external: true, offline: false });
+  });
+
+  it("treats a missing ext table as no extra circuits (ext collector not deployed)", async () => {
+    const repo = new QuestDbRepository(
+      client([
+        [/FROM ext_circuits/, missingTable("ext_circuits")],
+        [/FROM ext_power_usage/, missingTable("ext_power_usage")],
+        [/FROM power_usage/, [{ node_id: "c1", name: "Heat Pump", imported_wh: 0, exported_wh: 4000 }]],
+      ]),
+      { timezone: TZ, deviceId: "dev1", now },
+    );
+    expect(await repo.getExtCircuits()).toEqual([]);
+    const energy = await repo.getCircuitEnergy(WINDOW);
+    expect(energy.map((c) => c.id)).toEqual(["c1"]);
+  });
+
+  it("still surfaces other QuestDB errors", async () => {
+    const repo = new QuestDbRepository(
+      client([[/FROM ext_circuits/, new QuestDbError("QuestDB query timed out after 5000ms")]]),
+      { timezone: TZ, deviceId: "dev1", now },
+    );
+    await expect(repo.getExtCircuits()).rejects.toThrow("timed out");
+  });
+
+  it("getCircuitEnergy ranks extra circuits alongside SPAN circuits", async () => {
+    const repo = new QuestDbRepository(
+      client([
+        [/FROM ext_power_usage/, [{ node_id: "tesla-wc-1", name: "Tesla Wall Connector", imported_wh: 0, exported_wh: 20768 }]],
+        [/FROM power_usage/, [{ node_id: "c1", name: "Heat Pump", imported_wh: 0, exported_wh: 4000 }]],
+      ]),
+      { timezone: TZ, deviceId: "dev1", now },
+    );
+    const energy = await repo.getCircuitEnergy(WINDOW);
+    expect(energy.map((c) => [c.id, c.kWh])).toEqual([
+      ["tesla-wc-1", 20.768],
+      ["c1", 4],
+    ]);
+  });
+
+  it("getCircuitSeries reads an extra circuit's energy from ext_power_usage", async () => {
+    const repo = new QuestDbRepository(
+      client([
+        [/FROM ext_power_usage/, [{ ts: "2026-06-27T06:00:00.000Z", wh: 11500 }, { ts: "2026-06-27T07:00:00.000Z", wh: 0 }]],
+        [/FROM power_usage/, []],
+      ]),
+      { timezone: TZ, deviceId: "dev1", now },
+    );
+    const series = await repo.getCircuitSeries("tesla-wc-1", WINDOW);
+    expect(series.points.map((p) => p.kWh)).toEqual([11.5, 0]);
+    expect(series.totals.kWh).toBe(11.5);
   });
 });
 
