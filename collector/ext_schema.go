@@ -1,8 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
+	"sort"
 	"strings"
+	"time"
 )
 
 // extCol is one typed column of an ext table.
@@ -98,4 +102,55 @@ func fieldCols(fields []jsonField) []extCol {
 		cols[i] = extCol{f.col, f.typ}
 	}
 	return cols
+}
+
+// buildFieldsLine builds an ILP line for a detail table from a device's JSON:
+// each listed field is written with its column type. A field that is missing,
+// or whose value does not fit the type (a firmware changed it), is skipped
+// rather than sent as a type the column would reject. Unlisted fields are
+// ignored. Arrays and objects are stored as their JSON text.
+func buildFieldsLine(table string, tags map[string]string, fields []jsonField, m map[string]interface{}, ts time.Time) string {
+	line := newILP(table)
+	for _, k := range sortedKeys(tags) {
+		line.tag(k, tags[k])
+	}
+	for _, f := range fields {
+		v, ok := m[f.json]
+		if !ok || v == nil {
+			continue
+		}
+		switch f.typ {
+		case qDouble:
+			if x, ok := v.(float64); ok {
+				line.floatF(f.col, x)
+			}
+		case qLong:
+			if x, ok := v.(float64); ok && x == math.Trunc(x) {
+				line.intF(f.col, int64(x))
+			}
+		case qBoolean:
+			if x, ok := v.(bool); ok {
+				line.boolF(f.col, x)
+			}
+		case qString:
+			switch x := v.(type) {
+			case string:
+				line.strF(f.col, x)
+			case []interface{}, map[string]interface{}:
+				if b, err := json.Marshal(x); err == nil {
+					line.strF(f.col, string(b))
+				}
+			}
+		}
+	}
+	return line.at(ts)
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
