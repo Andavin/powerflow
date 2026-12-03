@@ -154,3 +154,66 @@ func sortedKeys(m map[string]string) []string {
 	sort.Strings(keys)
 	return keys
 }
+
+// extCircuit identifies one extra circuit. circuitID is stable and unique
+// across SPAN and extra circuits (prefixed by source).
+type extCircuit struct {
+	source        string
+	deviceID      string // the device's own serial
+	circuitID     string
+	name          string
+	breakerRating int // amps; 0 = unknown
+}
+
+// extCircuitReading is one instantaneous reading of an extra circuit.
+type extCircuitReading struct {
+	activePower    float64 // W, negative while consuming (SPAN convention)
+	current        float64 // A
+	voltage        float64 // V
+	exportedEnergy float64 // lifetime Wh delivered to the load
+	hasEnergy      bool
+}
+
+func (c extCircuit) tags(idKey string) map[string]string {
+	return map[string]string{
+		"source": c.source, "device_id": c.deviceID, idKey: c.circuitID, "name": c.name,
+	}
+}
+
+// buildExtCircuitLine builds an ext_circuits row. Unknown values (no breaker
+// rating, no energy counter yet) are omitted rather than written as zero.
+func buildExtCircuitLine(c extCircuit, r extCircuitReading, ts time.Time) string {
+	line := newILP("ext_circuits")
+	tags := c.tags("circuit_id")
+	for _, k := range sortedKeys(tags) {
+		line.tag(k, tags[k])
+	}
+	line.floatF("active_power", r.activePower)
+	line.floatF("current", r.current)
+	line.floatF("voltage", r.voltage)
+	if c.breakerRating > 0 {
+		line.intF("breaker_rating", int64(c.breakerRating))
+	}
+	if r.hasEnergy {
+		line.floatF("imported_energy", 0)
+		line.floatF("exported_energy", r.exportedEnergy)
+	}
+	return line.at(ts)
+}
+
+// buildExtUsageLine builds an ext_power_usage row. As in SPAN's power_usage, a
+// load's consumption is its exported energy.
+func buildExtUsageLine(c extCircuit, d extEnergyDelta, ts time.Time) string {
+	line := newILP("ext_power_usage")
+	tags := c.tags("node_id")
+	tags["node_type"] = "circuit"
+	for _, k := range sortedKeys(tags) {
+		line.tag(k, tags[k])
+	}
+	line.floatF("imported_wh", 0)
+	line.floatF("exported_wh", d.wh)
+	line.floatF("period", d.periodMs)
+	line.floatF("avg_import_w", 0)
+	line.floatF("avg_export_w", d.avgW)
+	return line.at(ts)
+}
