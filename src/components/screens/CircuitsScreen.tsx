@@ -83,7 +83,7 @@ export function CircuitsScreen() {
                   <span className="block truncate font-medium">{c.name}</span>
                   {e && <span className="text-xs text-faint">{e.value} {e.unit} today</span>}
                 </span>
-                <StatusPill on={c.isOn} />
+                <StatusPill on={c.isOn} offline={c.offline} />
                 <span className="w-20 text-right">
                   <StatNumber value={p.value} unit={p.unit} />
                 </span>
