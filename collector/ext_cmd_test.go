@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -111,5 +112,34 @@ func TestRunExt_KeepsWritingWhenOneSourceFails(t *testing.T) {
 	}
 	if got := qdb.written(); !strings.Contains(got, "ext_circuits,") {
 		t.Errorf("the healthy charger wrote nothing while the other was down")
+	}
+}
+
+type haltingSource struct{ polls int }
+
+func (h *haltingSource) poll(context.Context, time.Time) ([]extLine, error) {
+	h.polls++
+	return nil, fmt.Errorf("%w: serial changed", errSourceHalted)
+}
+func (h *haltingSource) describe() string { return "halting" }
+
+// A halted source will never recover on its own: stop polling it (and log it
+// as stopped) instead of logging "retrying" forever.
+func TestPollSource_StopsPollingAHaltedSource(t *testing.T) {
+	src := &haltingSource{}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		pollSource(ctx, src, 10*time.Millisecond, make(chan []extLine, 1), quietLogger())
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(150 * time.Millisecond):
+		t.Fatal("pollSource kept running after the source halted")
+	}
+	if src.polls != 1 {
+		t.Errorf("polls = %d, want 1", src.polls)
 	}
 }

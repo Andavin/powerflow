@@ -77,6 +77,13 @@ sources:
     address: 1.2.3.5
     id: charger
 `, `duplicate id "charger"`},
+		"same device listed twice": {`
+sources:
+  - type: tesla-wall-connector
+    address: 1.2.3.4
+  - type: tesla-wall-connector
+    address: 1.2.3.4
+`, `1.2.3.4 is listed twice`},
 		"negative breaker rating": {`
 sources:
   - type: tesla-wall-connector

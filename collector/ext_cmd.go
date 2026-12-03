@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -17,6 +18,32 @@ import (
 type extSource interface {
 	poll(ctx context.Context, now time.Time) ([]extLine, error)
 	describe() string
+}
+
+// errSourceHalted marks a source that stopped itself (its address now reaches
+// another device, or its circuit id belongs to another source). It never
+// recovers without a config fix and restart, so it is not polled again.
+var errSourceHalted = errors.New("source stopped")
+
+// extIDClaims records which source owns each circuit id, so two sources can
+// never write the same circuit (and double its energy).
+type extIDClaims struct {
+	mu     sync.Mutex
+	owners map[string]string
+}
+
+func newExtIDClaims() *extIDClaims { return &extIDClaims{owners: map[string]string{}} }
+
+// claim registers id for owner, or reports the source that already owns it.
+func (c *extIDClaims) claim(id, owner string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if other, taken := c.owners[id]; taken && other != owner {
+		return fmt.Errorf("%w: circuit id %s is already written by %s; give one of them a different id: and restart",
+			errSourceHalted, id, other)
+	}
+	c.owners[id] = owner
+	return nil
 }
 
 // extFailureLogEvery is how often a source that keeps failing is logged again,
@@ -68,9 +95,10 @@ func runExt(ctx context.Context, cfg *ExtConfig, logger *slog.Logger) error {
 	}
 
 	rows := make(chan []extLine, 64)
+	claims := newExtIDClaims()
 	var pollers sync.WaitGroup
 	for _, sc := range cfg.Sources {
-		src := extModules[sc.Type].newSource(sc, logger)
+		src := extModules[sc.Type].newSource(sc, logger, claims)
 		pollers.Add(1)
 		go func() {
 			defer pollers.Done()
@@ -117,6 +145,9 @@ func pollSource(ctx context.Context, src extSource, interval time.Duration, rows
 		cancel()
 		switch {
 		case ctx.Err() != nil:
+			return
+		case errors.Is(err, errSourceHalted):
+			logger.Error("source stopped; fix the config and restart to resume it", "error", err)
 			return
 		case err != nil:
 			failures++

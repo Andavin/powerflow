@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -53,7 +54,7 @@ func TestWallConnectorClient_ReadsSerialFromVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("version: %v", err)
 	}
-	if v.Serial != "E4A25004000068" || v.Firmware != "26.34.0+g1a5f79be65b2b4" {
+	if v.Serial != "TESTSERIAL0001" || v.Firmware != "26.34.0+g1a5f79be65b2b4" {
 		t.Errorf("version = %+v", v)
 	}
 }
@@ -92,10 +93,10 @@ func TestBuildFieldsLine_WritesKnownFieldsWithTheirTypes(t *testing.T) {
 	delete(m, "grid_hz")    // a field a firmware stopped sending
 	m["mcu_temp_c"] = "hot" // a field that changed type
 
-	line := buildFieldsLine("wall_connector_vitals", map[string]string{"device_id": "E4A25004000068"},
+	line := buildFieldsLine("wall_connector_vitals", map[string]string{"device_id": "TESTSERIAL0001"},
 		wallConnectorVitalsFields, m, t0)
 
-	if !strings.HasPrefix(line, "wall_connector_vitals,device_id=E4A25004000068 ") {
+	if !strings.HasPrefix(line, "wall_connector_vitals,device_id=TESTSERIAL0001 ") {
 		t.Errorf("line prefix wrong: %s", line)
 	}
 	for _, want := range []string{
@@ -122,7 +123,7 @@ func newTestSource(t *testing.T, cfg ExtSourceConfig) (*fakeWallConnector, *wall
 	if err := cfg.resolve(); err != nil {
 		t.Fatal(err)
 	}
-	return f, newWallConnectorSource(cfg, quietLogger())
+	return f, newWallConnectorSource(cfg, quietLogger(), newExtIDClaims())
 }
 
 func linesFor(lines []extLine, table string) []string {
@@ -147,7 +148,7 @@ func TestWallConnectorSource_FirstPollWritesCircuitVitalsAndStats(t *testing.T) 
 		t.Fatalf("ext_circuits lines = %d, want 1", len(circ))
 	}
 	// 241.7 V × 47.6 A = 11504.92 W, negative because the charger consumes.
-	for _, want := range []string{"circuit_id=tesla-wc-E4A25004000068", `name=Tesla\ Wall\ Connector`,
+	for _, want := range []string{"circuit_id=tesla-wc-TESTSERIAL0001", `name=Tesla\ Wall\ Connector`,
 		"active_power=-11504.92,", "current=47.6,", "voltage=241.7,", "exported_energy=20768"} {
 		if !strings.Contains(circ[0], want) {
 			t.Errorf("ext_circuits line lacks %s:\n%s", want, circ[0])
@@ -196,7 +197,7 @@ func TestWallConnectorSource_ConfigIDAndNameOverrideDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	circ := linesFor(lines, "ext_circuits")
-	if len(circ) != 1 || !strings.Contains(circ[0], "circuit_id=garage-charger,device_id=E4A25004000068,name=Garage,") {
+	if len(circ) != 1 || !strings.Contains(circ[0], "circuit_id=garage-charger,device_id=TESTSERIAL0001,name=Garage,") {
 		t.Errorf("ext_circuits = %v, want the configured id and name with the real serial as device_id", circ)
 	}
 }
@@ -210,10 +211,10 @@ func TestWallConnectorSource_HaltsWhenTheSerialChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := f.bodies["/api/1/version"]
-	f.bodies["/api/1/version"] = strings.Replace(original, "E4A25004000068", "E4A25009999999", 1)
+	f.bodies["/api/1/version"] = strings.Replace(original, "TESTSERIAL0001", "TESTSERIAL0002", 1)
 
 	lines, err := src.poll(context.Background(), t0.Add(5*time.Second))
-	if err == nil || !strings.Contains(err.Error(), "E4A25009999999") || len(lines) != 0 {
+	if err == nil || !strings.Contains(err.Error(), "TESTSERIAL0002") || len(lines) != 0 {
 		t.Errorf("poll after serial change: lines=%d err=%v, want no lines and an error naming the new serial", len(lines), err)
 	}
 	f.bodies["/api/1/version"] = original
@@ -303,3 +304,30 @@ func loadFixtureText(t *testing.T, name string) string {
 	}
 	return string(b)
 }
+
+// Two sources that resolve to the same circuit id (one's id: equals the
+// other's derived tesla-wc-<serial>, or one charger behind two addresses) would
+// write the same circuit twice and double its energy. The second one to claim
+// the id stops.
+func TestWallConnectorSource_HaltsWhenAnotherSourceOwnsTheCircuitID(t *testing.T) {
+	_, srvA := newFakeWallConnector(t)
+	_, srvB := newFakeWallConnector(t) // same serial behind a second address
+	claims := newExtIDClaims()
+	mk := func(srv *httptest.Server, id string) *wallConnectorSource {
+		cfg := ExtSourceConfig{Type: "tesla-wall-connector", Address: strings.TrimPrefix(srv.URL, "http://"), ID: id}
+		if err := cfg.resolve(); err != nil {
+			t.Fatal(err)
+		}
+		return newWallConnectorSource(cfg, quietLogger(), claims)
+	}
+	first, second := mk(srvA, ""), mk(srvB, "tesla-wc-"+testSerial)
+	if _, err := first.poll(context.Background(), t0); err != nil {
+		t.Fatal(err)
+	}
+	lines, err := second.poll(context.Background(), t0)
+	if !errors.Is(err, errSourceHalted) || !strings.Contains(err.Error(), "tesla-wc-"+testSerial) || len(lines) != 0 {
+		t.Errorf("second source: lines=%d err=%v, want it halted naming the shared id", len(lines), err)
+	}
+}
+
+const testSerial = "TESTSERIAL0001"

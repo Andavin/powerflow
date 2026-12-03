@@ -133,6 +133,7 @@ const wallConnectorStatsEvery = time.Minute
 type wallConnectorSource struct {
 	cfg     ExtSourceConfig
 	logger  *slog.Logger
+	ids     *extIDClaims
 	client  *wallConnectorClient
 	circuit extCircuit // set once the serial is known
 	energy  *sessionEnergyCounter
@@ -146,7 +147,7 @@ type wallConnectorSource struct {
 	hasLifetime bool
 }
 
-func newWallConnectorSource(cfg ExtSourceConfig, logger *slog.Logger) *wallConnectorSource {
+func newWallConnectorSource(cfg ExtSourceConfig, logger *slog.Logger, ids *extIDClaims) *wallConnectorSource {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -154,6 +155,7 @@ func newWallConnectorSource(cfg ExtSourceConfig, logger *slog.Logger) *wallConne
 	return &wallConnectorSource{
 		cfg:    cfg,
 		logger: logger,
+		ids:    ids,
 		client: newWallConnectorClient(cfg.Address),
 		energy: newSessionEnergyCounter(cfg.BreakerRating, logger),
 	}
@@ -175,11 +177,14 @@ func (s *wallConnectorSource) poll(ctx context.Context, now time.Time) ([]extLin
 		return nil, err
 	}
 	if s.serial == "" {
-		s.identify(ver.Serial)
+		if err := s.identify(ver.Serial); err != nil {
+			s.halted = err
+			return nil, err
+		}
 	} else if ver.Serial != s.serial {
-		s.halted = fmt.Errorf("%s now reports serial %s, not %s: stopped writing so another device's readings "+
+		s.halted = fmt.Errorf("%w: %s now reports serial %s, not %s: stopped writing so another device's readings "+
 			"never land in this circuit's history. Fix the address (or the id) in the config and restart",
-			s.describe(), ver.Serial, s.serial)
+			errSourceHalted, s.describe(), ver.Serial, s.serial)
 		return nil, s.halted
 	}
 
@@ -229,8 +234,9 @@ func (s *wallConnectorSource) poll(ctx context.Context, now time.Time) ([]extLin
 	return lines, nil
 }
 
-// identify fixes the circuit's identity from the first serial seen.
-func (s *wallConnectorSource) identify(serial string) {
+// identify fixes the circuit's identity from the first serial seen, and claims
+// the circuit id so no other source can write it.
+func (s *wallConnectorSource) identify(serial string) error {
 	s.serial = serial
 	id := s.cfg.ID
 	if id == "" {
@@ -240,9 +246,13 @@ func (s *wallConnectorSource) identify(serial string) {
 	if name == "" {
 		name = "Tesla Wall Connector"
 	}
+	if err := s.ids.claim(id, s.describe()); err != nil {
+		return err
+	}
 	s.circuit = extCircuit{
 		source: s.cfg.Type, deviceID: serial, circuitID: id, name: name, breakerRating: s.cfg.BreakerRating,
 	}
+	return nil
 }
 
 // readStats merges /lifetime, /wifi_status and the firmware version into one
