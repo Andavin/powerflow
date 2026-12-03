@@ -132,6 +132,7 @@ const wallConnectorStatsEvery = time.Minute
 // wallConnectorSource reads one Wall Connector as one extra circuit.
 type wallConnectorSource struct {
 	cfg     ExtSourceConfig
+	logger  *slog.Logger
 	client  *wallConnectorClient
 	circuit extCircuit // set once the serial is known
 	energy  *sessionEnergyCounter
@@ -147,10 +148,12 @@ func newWallConnectorSource(cfg ExtSourceConfig, logger *slog.Logger) *wallConne
 	if logger == nil {
 		logger = slog.Default()
 	}
+	logger = logger.With("source", cfg.Type, "address", cfg.Address)
 	return &wallConnectorSource{
 		cfg:    cfg,
+		logger: logger,
 		client: newWallConnectorClient(cfg.Address),
-		energy: newSessionEnergyCounter(cfg.BreakerRating, logger.With("source", cfg.Type, "address", cfg.Address)),
+		energy: newSessionEnergyCounter(cfg.BreakerRating, logger),
 	}
 }
 
@@ -185,13 +188,15 @@ func (s *wallConnectorSource) poll(ctx context.Context, now time.Time) ([]extLin
 
 	var lines []extLine
 	if s.lastStats.IsZero() || now.Sub(s.lastStats) >= wallConnectorStatsEvery {
-		stats, err := s.readStats(ctx, ver)
-		if err != nil {
-			return nil, err
-		}
+		// Stats are extras: a failed read is logged and retried next minute,
+		// never allowed to cost the live power and energy rows.
 		s.lastStats = now
-		lines = append(lines, extLine{"wall_connector_stats",
-			buildFieldsLine("wall_connector_stats", map[string]string{"device_id": s.serial}, wallConnectorStatsFields, stats, now)})
+		if stats, err := s.readStats(ctx, ver); err != nil {
+			s.logger.Warn("lifetime/Wi-Fi stats read failed; retrying in a minute", "error", err)
+		} else {
+			lines = append(lines, extLine{"wall_connector_stats",
+				buildFieldsLine("wall_connector_stats", map[string]string{"device_id": s.serial}, wallConnectorStatsFields, stats, now)})
+		}
 	}
 
 	lines = append(lines, extLine{"wall_connector_vitals",

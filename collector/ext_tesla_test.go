@@ -243,3 +243,32 @@ func TestWallConnectorSource_IdleChargerWritesZeroNotNegativeZero(t *testing.T) 
 		t.Errorf("idle charger line = %v, want active_power=0", circ)
 	}
 }
+
+// Lifetime counters and Wi-Fi are extras: if a firmware drops /wifi_status, or
+// weak Wi-Fi times the minutely reads out, live power and energy must still be
+// written, and the stats retried a minute later rather than every poll.
+func TestWallConnectorSource_StatsFailureStillWritesPowerAndEnergy(t *testing.T) {
+	f, src := newTestSource(t, ExtSourceConfig{})
+	f.status["/api/1/wifi_status"] = http.StatusNotFound
+
+	lines, err := src.poll(context.Background(), t0)
+	if err != nil {
+		t.Fatalf("poll failed because the stats read failed: %v", err)
+	}
+	if len(linesFor(lines, "ext_circuits")) != 1 || len(linesFor(lines, "wall_connector_vitals")) != 1 {
+		t.Errorf("lines = %v, want the circuit and vitals rows despite the stats failure", lines)
+	}
+	if n := len(linesFor(lines, "wall_connector_stats")); n != 0 {
+		t.Errorf("stats rows = %d, want none when the read failed", n)
+	}
+
+	f.status["/api/1/wifi_status"] = 0
+	lines, _ = src.poll(context.Background(), t0.Add(5*time.Second))
+	if n := len(linesFor(lines, "wall_connector_stats")); n != 0 {
+		t.Errorf("stats retried after 5 s; a failed read waits for the next minute")
+	}
+	lines, _ = src.poll(context.Background(), t0.Add(61*time.Second))
+	if n := len(linesFor(lines, "wall_connector_stats")); n != 1 {
+		t.Errorf("stats rows a minute later = %d, want 1", n)
+	}
+}
