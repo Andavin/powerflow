@@ -278,23 +278,9 @@ func ParseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 
-	dur, err := time.ParseDuration(cfg.QuestDB.WriteInterval)
-	if err != nil {
-		return nil, fmt.Errorf("invalid questdb.write_interval %q: %w", cfg.QuestDB.WriteInterval, err)
+	if err := cfg.QuestDB.resolve(); err != nil {
+		return nil, err
 	}
-	cfg.QuestDB.parsed = dur
-
-	memCap, err := parseByteSize(cfg.QuestDB.SpoolMemCap, spoolMemCap)
-	if err != nil {
-		return nil, fmt.Errorf("invalid questdb.spool_mem_cap %q: %w", cfg.QuestDB.SpoolMemCap, err)
-	}
-	cfg.QuestDB.parsedMemCap = memCap
-
-	fileCap, err := parseByteSize(cfg.QuestDB.SpoolFileCap, spoolFileCap)
-	if err != nil {
-		return nil, fmt.Errorf("invalid questdb.spool_file_cap %q: %w", cfg.QuestDB.SpoolFileCap, err)
-	}
-	cfg.QuestDB.parsedFileCap = fileCap
 
 	if cfg.Span.ReadinessGrace == "" {
 		cfg.Span.parsedReadinessGrace = 3 * time.Second
@@ -434,6 +420,56 @@ func parseByteSize(s string, def int) (int, error) {
 	return int(n * mult), nil
 }
 
+// resolve parses the QuestDB section's duration and size strings into the
+// fields the writer uses. Shared by the SPAN and ext collectors' configs.
+func (q *QuestDBConfig) resolve() error {
+	dur, err := time.ParseDuration(q.WriteInterval)
+	if err != nil {
+		return fmt.Errorf("invalid questdb.write_interval %q: %w", q.WriteInterval, err)
+	}
+	q.parsed = dur
+
+	memCap, err := parseByteSize(q.SpoolMemCap, spoolMemCap)
+	if err != nil {
+		return fmt.Errorf("invalid questdb.spool_mem_cap %q: %w", q.SpoolMemCap, err)
+	}
+	q.parsedMemCap = memCap
+
+	fileCap, err := parseByteSize(q.SpoolFileCap, spoolFileCap)
+	if err != nil {
+		return fmt.Errorf("invalid questdb.spool_file_cap %q: %w", q.SpoolFileCap, err)
+	}
+	q.parsedFileCap = fileCap
+
+	return nil
+}
+
+// validate checks the QuestDB section after resolve. Shared by both configs.
+func (q *QuestDBConfig) validate() error {
+	if q.Host == "" {
+		return fmt.Errorf("questdb.host is required")
+	}
+	if q.ILPPort < 1 || q.ILPPort > 65535 {
+		return fmt.Errorf("questdb.ilp_port must be 1-65535")
+	}
+	if q.HTTPPort < 1 || q.HTTPPort > 65535 {
+		return fmt.Errorf("questdb.http_port must be 1-65535")
+	}
+	if q.parsed < 100*time.Millisecond {
+		return fmt.Errorf("questdb.write_interval must be >= 100ms")
+	}
+	// Caps are always positive after parsing (an unset value resolves to the
+	// default). An explicit 0 is rejected here rather than silently defaulted, so
+	// there's no ambiguity between "unset" and "zero".
+	if q.parsedMemCap <= 0 {
+		return fmt.Errorf("questdb.spool_mem_cap must be > 0")
+	}
+	if q.parsedFileCap <= 0 {
+		return fmt.Errorf("questdb.spool_file_cap must be > 0")
+	}
+	return nil
+}
+
 func (c *Config) validate() error {
 	if c.MQTT.Server == "" {
 		return fmt.Errorf("mqtt.server is required")
@@ -452,29 +488,11 @@ func (c *Config) validate() error {
 			return fmt.Errorf("mqtt.ca_cert not readable: %w", err)
 		}
 	}
-	if c.QuestDB.Host == "" {
-		return fmt.Errorf("questdb.host is required")
-	}
-	if c.QuestDB.ILPPort < 1 || c.QuestDB.ILPPort > 65535 {
-		return fmt.Errorf("questdb.ilp_port must be 1-65535")
-	}
-	if c.QuestDB.HTTPPort < 1 || c.QuestDB.HTTPPort > 65535 {
-		return fmt.Errorf("questdb.http_port must be 1-65535")
+	if err := c.QuestDB.validate(); err != nil {
+		return err
 	}
 	if c.Health.Port != 0 && (c.Health.Port < 1 || c.Health.Port > 65535) {
 		return fmt.Errorf("health.port must be 0 (disabled) or 1-65535")
-	}
-	if c.QuestDB.parsed < 100*time.Millisecond {
-		return fmt.Errorf("questdb.write_interval must be >= 100ms")
-	}
-	// Caps are always positive after parsing (an unset value resolves to the
-	// default). An explicit 0 is rejected here rather than silently defaulted, so
-	// there's no ambiguity between "unset" and "zero".
-	if c.QuestDB.parsedMemCap <= 0 {
-		return fmt.Errorf("questdb.spool_mem_cap must be > 0")
-	}
-	if c.QuestDB.parsedFileCap <= 0 {
-		return fmt.Errorf("questdb.spool_file_cap must be > 0")
 	}
 	return nil
 }

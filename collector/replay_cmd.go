@@ -11,13 +11,19 @@ import (
 	"time"
 )
 
-// runSubcommand runs a named subcommand (currently only "replay"). ok is false
-// when args don't start with one, leaving them to the collector's own flags.
+// runSubcommand runs a named subcommand ("replay" or "ext"). ok is false when
+// args don't start with one, leaving them to the collector's own flags.
 func runSubcommand(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int, ok bool) {
-	if len(args) == 0 || args[0] != "replay" {
+	if len(args) == 0 {
 		return 0, false
 	}
-	return runReplayCommand(args[1:], stdin, stdout, stderr), true
+	switch args[0] {
+	case "replay":
+		return runReplayCommand(args[1:], stdin, stdout, stderr), true
+	case "ext":
+		return runExtCommand(args[1:], stdout, stderr), true
+	}
+	return 0, false
 }
 
 var tableSuffixPattern = regexp.MustCompile(`^[A-Za-z0-9_]+$`)

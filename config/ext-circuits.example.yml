@@ -1,0 +1,23 @@
+# Extra circuits: loads the SPAN panel cannot see, read by `span-collector ext`
+# and written to the ext_* tables. Copy to config/ext-circuits.yml and edit.
+# No secrets belong here.
+
+questdb:
+  host: questdb          # same keys as config.yml's questdb section
+  http_port: 9000
+  spool_dir: /spool      # keeps unsent rows across a QuestDB outage + restart
+
+logging:
+  level: info            # debug | info | warn | error
+  format: text           # text | json
+
+sources:
+  # One entry per device. `type` picks the module that reads it.
+  - type: tesla-wall-connector
+    address: 192.168.0.138         # fixed IP or hostname of the charger
+    name: Tesla Wall Connector     # optional display name (default shown)
+    breaker_rating: 60             # optional, amps; sizes the energy sanity ceiling
+    # poll_interval: 5s            # optional; the module's default is 5s, minimum 1s
+    # id: tesla-wc-<serial>  # optional; normally tesla-wc-<serial>. Set it to
+    #                              # the old unit's id to continue its history
+    #                              # after replacing the charger.

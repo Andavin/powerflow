@@ -153,9 +153,32 @@ services:
     networks:
       - span
 
+  # Extra circuits: loads outside SPAN (e.g. a Tesla Wall Connector). Opt-in:
+  # copy config/ext-circuits.example.yml to config/ext-circuits.yml, then
+  # `docker compose --profile ext up -d powerflow-ext`.
+  powerflow-ext:
+    image: ghcr.io/andavin/powerflow-collector:${COLLECTOR_TAG:-latest}
+    command: ["ext", "-config", "/config/ext-circuits.yml"]
+    profiles: ["ext"]
+    restart: unless-stopped
+    depends_on:
+      questdb:
+        condition: service_healthy
+    volumes:
+      - ./config:/config:ro
+      - pf-ext-spool:/spool       # ext-circuits.yml: spool_dir /spool
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    networks:
+      - span
+
 volumes:
   questdb-data:
   pf-mqttlog:
+  pf-ext-spool:
 
 networks:
   span:
