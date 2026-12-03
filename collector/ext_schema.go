@@ -217,3 +217,9 @@ func buildExtUsageLine(c extCircuit, d extEnergyDelta, ts time.Time) string {
 	line.floatF("avg_export_w", d.avgW)
 	return line.at(ts)
 }
+
+// extLine is one built ILP line and the (base) table it writes to.
+type extLine struct {
+	table string
+	line  string
+}

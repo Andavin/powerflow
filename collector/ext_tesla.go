@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"time"
 )
@@ -121,4 +122,132 @@ var wallConnectorStatsFields = []jsonField{
 	{"wifi_connected", "wifi_connected", qBoolean},
 	{"internet", "internet", qBoolean},
 	{"firmware_version", "firmware_version", qString},
+}
+
+// wallConnectorStatsEvery is how often lifetime counters and Wi-Fi are read;
+// they change slowly, so they are not fetched on every poll.
+const wallConnectorStatsEvery = time.Minute
+
+// wallConnectorSource reads one Wall Connector as one extra circuit.
+type wallConnectorSource struct {
+	cfg     ExtSourceConfig
+	client  *wallConnectorClient
+	circuit extCircuit // set once the serial is known
+	energy  *sessionEnergyCounter
+
+	serial      string // seen on the first successful poll
+	halted      error  // set when the serial changes; never cleared
+	lastStats   time.Time
+	lifetimeWh  float64
+	hasLifetime bool
+}
+
+func newWallConnectorSource(cfg ExtSourceConfig) *wallConnectorSource {
+	return &wallConnectorSource{
+		cfg:    cfg,
+		client: newWallConnectorClient(cfg.Address),
+		energy: newSessionEnergyCounter(cfg.BreakerRating),
+	}
+}
+
+func (s *wallConnectorSource) describe() string {
+	return s.cfg.Type + " at " + s.cfg.Address
+}
+
+// poll reads the charger once. The serial is checked on every poll, so readings
+// are never written under the wrong circuit; lifetime counters and Wi-Fi are
+// read about once a minute. On any error nothing from this poll is written.
+func (s *wallConnectorSource) poll(ctx context.Context, now time.Time) ([]extLine, error) {
+	if s.halted != nil {
+		return nil, s.halted
+	}
+	ver, err := s.client.version(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.serial == "" {
+		s.identify(ver.Serial)
+	} else if ver.Serial != s.serial {
+		s.halted = fmt.Errorf("%s now reports serial %s, not %s: stopped writing so another device's readings "+
+			"never land in this circuit's history. Fix the address (or the id) in the config and restart",
+			s.describe(), ver.Serial, s.serial)
+		return nil, s.halted
+	}
+
+	vitals, err := s.client.get(ctx, "vitals")
+	if err != nil {
+		return nil, err
+	}
+
+	var lines []extLine
+	if s.lastStats.IsZero() || now.Sub(s.lastStats) >= wallConnectorStatsEvery {
+		stats, err := s.readStats(ctx, ver)
+		if err != nil {
+			return nil, err
+		}
+		s.lastStats = now
+		lines = append(lines, extLine{"wall_connector_stats",
+			buildFieldsLine("wall_connector_stats", map[string]string{"device_id": s.serial}, wallConnectorStatsFields, stats, now)})
+	}
+
+	lines = append(lines, extLine{"wall_connector_vitals",
+		buildFieldsLine("wall_connector_vitals", map[string]string{"device_id": s.serial}, wallConnectorVitalsFields, vitals, now)})
+
+	volts, okV := vitals["grid_v"].(float64)
+	amps, okA := vitals["vehicle_current_a"].(float64)
+	if okV && okA {
+		lines = append(lines, extLine{"ext_circuits", buildExtCircuitLine(s.circuit, extCircuitReading{
+			// The charger reports no watts; an EV charger's power factor is ~1.
+			activePower:    -math.Round(volts*amps*100) / 100,
+			current:        amps,
+			voltage:        volts,
+			exportedEnergy: s.lifetimeWh,
+			hasEnergy:      s.hasLifetime,
+		}, now)})
+	}
+	if wh, ok := vitals["session_energy_wh"].(float64); ok {
+		if d, ok := s.energy.observe(wh, now); ok {
+			lines = append(lines, extLine{"ext_power_usage", buildExtUsageLine(s.circuit, d, now)})
+		}
+	}
+	return lines, nil
+}
+
+// identify fixes the circuit's identity from the first serial seen.
+func (s *wallConnectorSource) identify(serial string) {
+	s.serial = serial
+	id := s.cfg.ID
+	if id == "" {
+		id = "tesla-wc-" + serial
+	}
+	name := s.cfg.Name
+	if name == "" {
+		name = "Tesla Wall Connector"
+	}
+	s.circuit = extCircuit{
+		source: s.cfg.Type, deviceID: serial, circuitID: id, name: name, breakerRating: s.cfg.BreakerRating,
+	}
+}
+
+// readStats merges /lifetime, /wifi_status and the firmware version into one
+// row's worth of fields, and remembers the lifetime energy counter.
+func (s *wallConnectorSource) readStats(ctx context.Context, ver wallConnectorVersion) (map[string]interface{}, error) {
+	stats, err := s.client.get(ctx, "lifetime")
+	if err != nil {
+		return nil, err
+	}
+	wifi, err := s.client.get(ctx, "wifi_status")
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range []string{"wifi_signal_strength", "wifi_rssi", "wifi_snr", "wifi_connected", "internet"} {
+		if v, ok := wifi[k]; ok {
+			stats[k] = v
+		}
+	}
+	stats["firmware_version"] = ver.Firmware
+	if wh, ok := stats["energy_wh"].(float64); ok {
+		s.lifetimeWh, s.hasLifetime = wh, true
+	}
+	return stats, nil
 }

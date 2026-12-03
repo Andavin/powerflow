@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeWallConnector serves the testdata fixtures at the charger's API paths.
@@ -110,5 +111,122 @@ func TestBuildFieldsLine_WritesKnownFieldsWithTheirTypes(t *testing.T) {
 		if strings.Contains(line, absent) {
 			t.Errorf("line has %s, which must be skipped:\n%s", absent, line)
 		}
+	}
+}
+
+func newTestSource(t *testing.T, cfg ExtSourceConfig) (*fakeWallConnector, *wallConnectorSource) {
+	t.Helper()
+	f, srv := newFakeWallConnector(t)
+	cfg.Type = "tesla-wall-connector"
+	cfg.Address = strings.TrimPrefix(srv.URL, "http://")
+	if err := cfg.resolve(); err != nil {
+		t.Fatal(err)
+	}
+	return f, newWallConnectorSource(cfg)
+}
+
+func linesFor(lines []extLine, table string) []string {
+	var out []string
+	for _, l := range lines {
+		if l.table == table {
+			out = append(out, l.line)
+		}
+	}
+	return out
+}
+
+func TestWallConnectorSource_FirstPollWritesCircuitVitalsAndStats(t *testing.T) {
+	_, src := newTestSource(t, ExtSourceConfig{BreakerRating: 60})
+
+	lines, err := src.poll(context.Background(), t0)
+	if err != nil {
+		t.Fatalf("poll: %v", err)
+	}
+	circ := linesFor(lines, "ext_circuits")
+	if len(circ) != 1 {
+		t.Fatalf("ext_circuits lines = %d, want 1", len(circ))
+	}
+	// 241.7 V × 47.6 A = 11504.92 W, negative because the charger consumes.
+	for _, want := range []string{"circuit_id=tesla-wc-E4A25004000068", `name=Tesla\ Wall\ Connector`,
+		"active_power=-11504.92,", "current=47.6,", "voltage=241.7,", "exported_energy=20768"} {
+		if !strings.Contains(circ[0], want) {
+			t.Errorf("ext_circuits line lacks %s:\n%s", want, circ[0])
+		}
+	}
+	if n := len(linesFor(lines, "wall_connector_vitals")); n != 1 {
+		t.Errorf("vitals lines = %d, want 1", n)
+	}
+	stats := linesFor(lines, "wall_connector_stats")
+	if len(stats) != 1 || !strings.Contains(stats[0], "wifi_rssi=-79i") || !strings.Contains(stats[0], `firmware_version="26.34.0`) {
+		t.Errorf("stats lines = %v, want one with Wi-Fi and firmware", stats)
+	}
+	if n := len(linesFor(lines, "ext_power_usage")); n != 0 {
+		t.Errorf("first poll wrote %d usage rows; it only sets the energy baseline", n)
+	}
+}
+
+func TestWallConnectorSource_WritesUsageAndThrottlesStats(t *testing.T) {
+	f, src := newTestSource(t, ExtSourceConfig{})
+	if _, err := src.poll(context.Background(), t0); err != nil {
+		t.Fatal(err)
+	}
+	f.bodies["/api/1/vitals"] = strings.Replace(f.bodies["/api/1/vitals"], `"session_energy_wh": 5612.5`, `"session_energy_wh": 5628.5`, 1)
+
+	lines, err := src.poll(context.Background(), t0.Add(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := linesFor(lines, "ext_power_usage")
+	if len(usage) != 1 || !strings.Contains(usage[0], "exported_wh=16,") {
+		t.Errorf("usage lines = %v, want one with 16 Wh", usage)
+	}
+	if n := len(linesFor(lines, "wall_connector_stats")); n != 0 {
+		t.Errorf("stats written again after 5 s; they are read about once a minute")
+	}
+	lines, _ = src.poll(context.Background(), t0.Add(61*time.Second))
+	if n := len(linesFor(lines, "wall_connector_stats")); n != 1 {
+		t.Errorf("stats lines after a minute = %d, want 1", n)
+	}
+}
+
+func TestWallConnectorSource_ConfigIDAndNameOverrideDefaults(t *testing.T) {
+	_, src := newTestSource(t, ExtSourceConfig{ID: "garage-charger", Name: "Garage"})
+	lines, err := src.poll(context.Background(), t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	circ := linesFor(lines, "ext_circuits")
+	if len(circ) != 1 || !strings.Contains(circ[0], "circuit_id=garage-charger,device_id=E4A25004000068,name=Garage,") {
+		t.Errorf("ext_circuits = %v, want the configured id and name with the real serial as device_id", circ)
+	}
+}
+
+// If the address starts answering with a different serial (the IP now reaches
+// another charger), the source must stop writing rather than put that device's
+// readings into this circuit's history — and stay stopped until restarted.
+func TestWallConnectorSource_HaltsWhenTheSerialChanges(t *testing.T) {
+	f, src := newTestSource(t, ExtSourceConfig{})
+	if _, err := src.poll(context.Background(), t0); err != nil {
+		t.Fatal(err)
+	}
+	original := f.bodies["/api/1/version"]
+	f.bodies["/api/1/version"] = strings.Replace(original, "E4A25004000068", "E4A25009999999", 1)
+
+	lines, err := src.poll(context.Background(), t0.Add(5*time.Second))
+	if err == nil || !strings.Contains(err.Error(), "E4A25009999999") || len(lines) != 0 {
+		t.Errorf("poll after serial change: lines=%d err=%v, want no lines and an error naming the new serial", len(lines), err)
+	}
+	f.bodies["/api/1/version"] = original
+	if lines, err := src.poll(context.Background(), t0.Add(10*time.Second)); err == nil || len(lines) != 0 {
+		t.Errorf("source resumed after the serial changed back; it must stay stopped until restarted")
+	}
+}
+
+func TestWallConnectorSource_UnreachableChargerWritesNothing(t *testing.T) {
+	f, src := newTestSource(t, ExtSourceConfig{})
+	f.status["/api/1/vitals"] = http.StatusServiceUnavailable
+	lines, err := src.poll(context.Background(), t0)
+	if err == nil || len(lines) != 0 {
+		t.Errorf("poll with vitals down: lines=%d err=%v, want no lines and an error", len(lines), err)
 	}
 }
