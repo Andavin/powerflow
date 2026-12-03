@@ -18,7 +18,7 @@ the SPAN collector. Design: docs/superpowers/specs/2026-12-03-ext-circuits-desig
   column. No Home Assistant.
 
 ## Facts
-- Wall Connector Gen 3 at 192.168.0.138 (fixed), serial E4A25004000068, local API
+- Wall Connector Gen 3 at 192.168.0.138 (fixed), local API
   `/api/1/{version,vitals,lifetime,wifi_status}`, no auth. Wi-Fi weak (-79 dBm).
   Firmware auto-updated 24.44.3 → 26.34.0 on 2026-12-02/03 (added /version fields).
 - SPAN `power_flows.site` ≈ SPAN lugs ≈ sum of SPAN circuits: the charger is not in it.

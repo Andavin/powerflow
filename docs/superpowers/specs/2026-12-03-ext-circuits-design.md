@@ -54,7 +54,7 @@ sources:
     name: Tesla Wall Connector     # optional display name
     breaker_rating: 60             # optional; sizes the energy sanity ceiling
     poll_interval: 5s              # optional; module default otherwise
-    # id: tesla-wc-E4A25004000068  # optional; normally derived from the serial
+    # id: tesla-wc-<serial>  # optional; normally derived from the serial
 ```
 
 - Each entry is a device; a device yields one or more circuits.
