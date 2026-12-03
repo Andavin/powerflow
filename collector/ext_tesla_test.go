@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -331,3 +332,26 @@ func TestWallConnectorSource_HaltsWhenAnotherSourceOwnsTheCircuitID(t *testing.T
 }
 
 const testSerial = "TESTSERIAL0001"
+
+// A firmware that renames grid_v, vehicle_current_a or session_energy_wh stops
+// the circuit/energy rows without any type error, so it must at least be said,
+// once, rather than every poll.
+func TestWallConnectorSource_WarnsOnceWhenAKeyFieldIsMissing(t *testing.T) {
+	f, src := newTestSource(t, ExtSourceConfig{})
+	var logs strings.Builder
+	src.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	f.bodies["/api/1/vitals"] = strings.Replace(loadFixtureText(t, "vitals"), `"grid_v"`, `"grid_volts"`, 1)
+
+	for i := 0; i < 3; i++ {
+		lines, err := src.poll(context.Background(), t0.Add(time.Duration(i)*5*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := len(linesFor(lines, "ext_circuits")); n != 0 {
+			t.Errorf("ext_circuits written without grid_v")
+		}
+	}
+	if n := strings.Count(logs.String(), "grid_v"); n != 1 {
+		t.Errorf("warnings naming grid_v = %d, want exactly 1:\n%s", n, logs.String())
+	}
+}

@@ -138,13 +138,14 @@ type wallConnectorSource struct {
 	circuit extCircuit // set once the serial is known
 	energy  *sessionEnergyCounter
 
-	serial      string // seen on the first successful poll
-	halted      error  // set when the serial changes; never cleared
-	lastStats   time.Time
-	sessionS    float64 // session clock at the last reading, to spot a new session
-	hasSessionS bool
-	lifetimeWh  float64
-	hasLifetime bool
+	serial        string // seen on the first successful poll
+	halted        error  // set when the serial changes; never cleared
+	lastStats     time.Time
+	sessionS      float64 // session clock at the last reading, to spot a new session
+	hasSessionS   bool
+	lifetimeWh    float64
+	hasLifetime   bool
+	warnedMissing map[string]bool // key fields already reported missing
 }
 
 func newWallConnectorSource(cfg ExtSourceConfig, logger *slog.Logger, ids *extIDClaims) *wallConnectorSource {
@@ -209,8 +210,8 @@ func (s *wallConnectorSource) poll(ctx context.Context, now time.Time) ([]extLin
 	lines = append(lines, extLine{"wall_connector_vitals",
 		buildFieldsLine("wall_connector_vitals", map[string]string{"device_id": s.serial}, wallConnectorVitalsFields, vitals, now)})
 
-	volts, okV := vitals["grid_v"].(float64)
-	amps, okA := vitals["vehicle_current_a"].(float64)
+	volts, okV := s.keyFloat(vitals, "grid_v")
+	amps, okA := s.keyFloat(vitals, "vehicle_current_a")
 	if okV && okA {
 		lines = append(lines, extLine{"ext_circuits", buildExtCircuitLine(s.circuit, extCircuitReading{
 			// The charger reports no watts; an EV charger's power factor is ~1.
@@ -221,7 +222,7 @@ func (s *wallConnectorSource) poll(ctx context.Context, now time.Time) ([]extLin
 			hasEnergy:      s.hasLifetime,
 		}, now)})
 	}
-	if wh, ok := vitals["session_energy_wh"].(float64); ok {
+	if wh, ok := s.keyFloat(vitals, "session_energy_wh"); ok {
 		sessS, hasS := vitals["session_s"].(float64)
 		newSession := hasS && s.hasSessionS && sessS < s.sessionS
 		if hasS {
@@ -232,6 +233,22 @@ func (s *wallConnectorSource) poll(ctx context.Context, now time.Time) ([]extLin
 		}
 	}
 	return lines, nil
+}
+
+// keyFloat reads a /vitals field the circuit or energy rows depend on. A
+// firmware that renames or retypes one stops those rows silently otherwise, so
+// it is reported (once per field).
+func (s *wallConnectorSource) keyFloat(vitals map[string]interface{}, key string) (float64, bool) {
+	v, ok := vitals[key].(float64)
+	if !ok && !s.warnedMissing[key] {
+		if s.warnedMissing == nil {
+			s.warnedMissing = map[string]bool{}
+		}
+		s.warnedMissing[key] = true
+		s.logger.Warn("charger no longer reports a field the circuit rows need (firmware change?); those rows stop until the module is updated",
+			"field", key, "value", vitals[key])
+	}
+	return v, ok
 }
 
 // identify fixes the circuit's identity from the first serial seen, and claims
