@@ -140,6 +140,8 @@ type wallConnectorSource struct {
 	serial      string // seen on the first successful poll
 	halted      error  // set when the serial changes; never cleared
 	lastStats   time.Time
+	sessionS    float64 // session clock at the last reading, to spot a new session
+	hasSessionS bool
 	lifetimeWh  float64
 	hasLifetime bool
 }
@@ -215,7 +217,12 @@ func (s *wallConnectorSource) poll(ctx context.Context, now time.Time) ([]extLin
 		}, now)})
 	}
 	if wh, ok := vitals["session_energy_wh"].(float64); ok {
-		if d, ok := s.energy.observe(wh, now); ok {
+		sessS, hasS := vitals["session_s"].(float64)
+		newSession := hasS && s.hasSessionS && sessS < s.sessionS
+		if hasS {
+			s.sessionS, s.hasSessionS = sessS, true
+		}
+		if d, ok := s.energy.observeSession(wh, now, newSession); ok {
 			lines = append(lines, extLine{"ext_power_usage", buildExtUsageLine(s.circuit, d, now)})
 		}
 	}

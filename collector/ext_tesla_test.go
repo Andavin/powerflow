@@ -272,3 +272,34 @@ func TestWallConnectorSource_StatsFailureStillWritesPowerAndEnergy(t *testing.T)
 		t.Errorf("stats rows a minute later = %d, want 1", n)
 	}
 }
+
+func TestWallConnectorSource_SessionClockResetMarksNewSession(t *testing.T) {
+	f, src := newTestSource(t, ExtSourceConfig{})
+	set := func(sessionS, wh string) {
+		b := loadFixtureText(t, "vitals")
+		b = strings.Replace(b, `"session_s": 1820`, `"session_s": `+sessionS, 1)
+		f.bodies["/api/1/vitals"] = strings.Replace(b, `"session_energy_wh": 5612.5`, `"session_energy_wh": `+wh, 1)
+	}
+	set("1820", "300")
+	if _, err := src.poll(context.Background(), t0); err != nil {
+		t.Fatal(err)
+	}
+	set("200", "700") // a new session that already passed the old one's 300 Wh
+	lines, err := src.poll(context.Background(), t0.Add(4*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := linesFor(lines, "ext_power_usage")
+	if len(usage) != 1 || !strings.Contains(usage[0], "exported_wh=700,") {
+		t.Errorf("usage = %v, want 700 Wh (the whole new session)", usage)
+	}
+}
+
+func loadFixtureText(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile("testdata/wallconnector_" + name + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
