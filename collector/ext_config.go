@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"sort"
 	"strings"
@@ -44,11 +45,16 @@ type ExtSourceConfig struct {
 type extModule struct {
 	defaultPoll  time.Duration
 	needsAddress bool
+	newSource    func(ExtSourceConfig, *slog.Logger) extSource
 }
 
 // extModules is the registry of source types, keyed by the config `type`.
 var extModules = map[string]extModule{
-	"tesla-wall-connector": {defaultPoll: 5 * time.Second, needsAddress: true},
+	"tesla-wall-connector": {
+		defaultPoll:  5 * time.Second,
+		needsAddress: true,
+		newSource:    func(c ExtSourceConfig, l *slog.Logger) extSource { return newWallConnectorSource(c, l) },
+	},
 }
 
 // LoadExtConfig reads and parses the ext collector's config file. Unlike the

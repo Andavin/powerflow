@@ -1,0 +1,115 @@
+package main
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeExtQuestDB records ILP writes and DDL statements.
+type fakeExtQuestDB struct {
+	mu     sync.Mutex
+	writes strings.Builder
+	ddl    []string
+}
+
+func newFakeExtQuestDB(t *testing.T) (*fakeExtQuestDB, QuestDBConfig) {
+	t.Helper()
+	f := &fakeExtQuestDB{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		switch r.URL.Path {
+		case "/write":
+			b, _ := io.ReadAll(r.Body)
+			f.writes.Write(b)
+			w.WriteHeader(http.StatusNoContent)
+		case "/exec":
+			f.ddl = append(f.ddl, r.URL.Query().Get("query"))
+			_, _ = w.Write([]byte(`{"ddl":"OK"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(u.Port())
+	cfg := QuestDBConfig{Host: u.Hostname(), HTTPPort: port, ILPPort: 9009, CreateTables: true,
+		WriteInterval: "50ms", parsed: 50 * time.Millisecond}
+	return f, cfg
+}
+
+func (f *fakeExtQuestDB) written() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.writes.String()
+}
+
+func quietLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+func TestRunExt_PollsSourcesAndWritesExtTablesOnly(t *testing.T) {
+	_, srv := newFakeWallConnector(t)
+	qdb, qcfg := newFakeExtQuestDB(t)
+	src := ExtSourceConfig{Type: "tesla-wall-connector", Address: strings.TrimPrefix(srv.URL, "http://")}
+	if err := src.resolve(); err != nil {
+		t.Fatal(err)
+	}
+	src.pollInterval = 20 * time.Millisecond
+	cfg := &ExtConfig{QuestDB: qcfg, Sources: []ExtSourceConfig{src}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if err := runExt(ctx, cfg, quietLogger()); err != nil {
+		t.Fatalf("runExt: %v", err)
+	}
+
+	got := qdb.written()
+	for _, table := range []string{"ext_circuits,", "wall_connector_vitals,", "wall_connector_stats,"} {
+		if !strings.Contains(got, table) {
+			t.Errorf("no %s rows written; got:\n%.400s", strings.TrimSuffix(table, ","), got)
+		}
+	}
+	for _, line := range strings.Split(strings.TrimSpace(got), "\n") {
+		if !strings.HasPrefix(line, "ext_") && !strings.HasPrefix(line, "wall_connector_") {
+			t.Errorf("wrote outside the ext tables: %.120s", line)
+		}
+	}
+	ddl := strings.Join(qdb.ddl, "\n")
+	if !strings.Contains(ddl, "CREATE TABLE IF NOT EXISTS ext_circuits") || strings.Contains(ddl, "TABLE IF NOT EXISTS circuits") {
+		t.Errorf("DDL should create the ext tables and no SPAN table:\n%s", ddl)
+	}
+}
+
+// One unreachable device must not stop the others from being written.
+func TestRunExt_KeepsWritingWhenOneSourceFails(t *testing.T) {
+	_, good := newFakeWallConnector(t)
+	bad, badSrv := newFakeWallConnector(t)
+	bad.status["/api/1/version"] = http.StatusServiceUnavailable
+	qdb, qcfg := newFakeExtQuestDB(t)
+
+	var sources []ExtSourceConfig
+	for _, addr := range []string{good.URL, badSrv.URL} {
+		s := ExtSourceConfig{Type: "tesla-wall-connector", Address: strings.TrimPrefix(addr, "http://"), ID: addr}
+		if err := s.resolve(); err != nil {
+			t.Fatal(err)
+		}
+		s.pollInterval = 20 * time.Millisecond
+		sources = append(sources, s)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if err := runExt(ctx, &ExtConfig{QuestDB: qcfg, Sources: sources}, quietLogger()); err != nil {
+		t.Fatalf("runExt: %v", err)
+	}
+	if got := qdb.written(); !strings.Contains(got, "ext_circuits,") {
+		t.Errorf("the healthy charger wrote nothing while the other was down")
+	}
+}

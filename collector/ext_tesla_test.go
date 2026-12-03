@@ -122,7 +122,7 @@ func newTestSource(t *testing.T, cfg ExtSourceConfig) (*fakeWallConnector, *wall
 	if err := cfg.resolve(); err != nil {
 		t.Fatal(err)
 	}
-	return f, newWallConnectorSource(cfg)
+	return f, newWallConnectorSource(cfg, quietLogger())
 }
 
 func linesFor(lines []extLine, table string) []string {

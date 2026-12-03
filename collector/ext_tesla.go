@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"time"
@@ -142,11 +143,14 @@ type wallConnectorSource struct {
 	hasLifetime bool
 }
 
-func newWallConnectorSource(cfg ExtSourceConfig) *wallConnectorSource {
+func newWallConnectorSource(cfg ExtSourceConfig, logger *slog.Logger) *wallConnectorSource {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &wallConnectorSource{
 		cfg:    cfg,
 		client: newWallConnectorClient(cfg.Address),
-		energy: newSessionEnergyCounter(cfg.BreakerRating, nil),
+		energy: newSessionEnergyCounter(cfg.BreakerRating, logger.With("source", cfg.Type, "address", cfg.Address)),
 	}
 }
 
