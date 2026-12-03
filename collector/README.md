@@ -59,6 +59,7 @@ keep them stable.
 | `circuits`     | `device_id, ts, circuit_id, name, active_power, relay, space, breaker_rating, sheddable, always_on` (plus cumulative `imported_energy` / `exported_energy`) |
 | `power_usage`  | `device_id, ts, node_id, node_type, name, imported_wh, exported_wh` (`exported_wh` is a circuit's consumption) |
 | `panel_core`, `panel_lugs`, `panel_pcs`, `unknown_topics` | additional panel data / diagnostics |
+| `ext_circuits`, `ext_power_usage` | extra circuits outside SPAN, written by `span-collector ext` (see [Extra circuits](#extra-circuits-loads-outside-span)); same columns and sign conventions as `circuits` / `power_usage`, plus `source` |
 
 All tables are `PARTITION BY DAY … WAL` with `DEDUP UPSERT KEYS(ts, …)`. A subset
 of columns is **type-pinned** in [`columns.go`](./columns.go) so a firmware
@@ -211,6 +212,57 @@ What it guards against:
 
 QuestDB has no row-level delete, so validate a staging replay before merging it
 (for example `INSERT INTO power_usage SELECT * FROM power_usage_replay`).
+
+## Extra circuits (loads outside SPAN)
+
+`span-collector ext` reads loads the SPAN panel cannot see, such as a Tesla Wall
+Connector on the Tesla Gateway, and writes them as extra circuits. It is its own
+process (its own compose service) and never connects to MQTT or writes a SPAN
+table, so the SPAN collector, the replay tool and the dashboard's staleness
+checks are unaffected by it.
+
+```bash
+span-collector ext -config /config/ext-circuits.yml
+```
+
+**Config:** [`config/ext-circuits.example.yml`](../config/ext-circuits.example.yml).
+Each entry under `sources:` is one device; `type` picks the module that reads it.
+An unknown type, a missing setting, a mistyped key or a duplicate `id` stops
+startup with an error. Changes apply on restart.
+
+**Tables** (created with explicit column types at startup):
+
+| Table | What it holds |
+|-------|---------------|
+| `ext_circuits` | One row per reading: `source`, `device_id` (the device's serial), `circuit_id`, `name`, `active_power` (W, negative while consuming), `current`, `voltage`, lifetime `imported_energy` / `exported_energy` (Wh), `breaker_rating` |
+| `ext_power_usage` | Energy deltas like `power_usage`: `exported_wh` is consumption; `period` is the real time between the two readings |
+| `wall_connector_vitals` | Every poll: car connected, contactor, EVSE state, per-leg currents and voltages, grid V/Hz, temperatures, session time and energy, alerts |
+| `wall_connector_stats` | About once a minute: lifetime counters (energy, charge starts, charging time, ...), Wi-Fi signal, firmware |
+
+**Circuit IDs** are stable and never collide with SPAN's: the device's serial
+with a source prefix (`tesla-wc-<serial>`), or `id:` from the config. On every
+poll the module checks the serial; if the address starts answering with another
+device's serial, that source stops writing until restarted, so one device's
+readings never land in another's history.
+
+**Energy** follows the SPAN collector's rules: the first reading after start only
+sets the baseline, idle periods write no row, and a delta implying more power
+than the breaker can carry (×1.5, or 100 kW without a `breaker_rating`) is
+dropped. Missed polls (weak Wi-Fi) lose nothing: the next reading's delta covers
+the gap. A gap longer than 5 minutes is not bridged; the baseline restarts and
+the lifetime counter in the detail table allows a backfill.
+
+**Tesla Wall Connector (Gen 3)** — `type: tesla-wall-connector`, `address:`
+required. Reads the charger's local API (`/api/1/version`, `vitals`, `lifetime`,
+`wifi_status`; no login). Power is `grid_v × vehicle_current_a` (the charger
+reports no watts); energy deltas come from `session_energy_wh`, which updates
+live during a charge and restarts with each session. Give the charger a fixed IP.
+
+**Adding a module:** register the type in `extModules` (`ext_config.go`) with its
+default poll interval and a constructor returning an `extSource`; write
+`ext_circuits` / `ext_power_usage` rows with `buildExtCircuitLine` /
+`buildExtUsageLine` and put anything else in the module's own detail table in
+`extTables` (`ext_schema.go`).
 
 ## Development
 
