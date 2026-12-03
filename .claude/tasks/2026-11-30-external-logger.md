@@ -12,7 +12,7 @@ automatically with logging.
   approve). Two independent reviews' fixes landed first. Collector 5.1.0
   published for amd64 + arm64; production runs :latest and picks it up on its
   next restart (no live-path changes in 5.1.0).
-- 🔄 PR #49 (feature/external-logger; #48 was the same work, closed by the branch rename): `external-logger/` compose stack.
+- ✅ PR #49 (merged 2026-12-01, 47524b3; feature/external-logger; #48 was the same work, closed by the branch rename): `external-logger/` compose stack.
   - logger: ghcr.io/andavin/powerflow-mqttlog:0.1.0 (amd64 + arm64),
     KEEP_HOURS=720, MAX_TOTAL_BYTES=12 GiB, FSYNC_SECS=30,
     MQTT_CLIENT_ID=span-mqttlog-external, named volume `logs`.
