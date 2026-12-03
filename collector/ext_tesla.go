@@ -146,7 +146,7 @@ func newWallConnectorSource(cfg ExtSourceConfig) *wallConnectorSource {
 	return &wallConnectorSource{
 		cfg:    cfg,
 		client: newWallConnectorClient(cfg.Address),
-		energy: newSessionEnergyCounter(cfg.BreakerRating),
+		energy: newSessionEnergyCounter(cfg.BreakerRating, nil),
 	}
 }
 

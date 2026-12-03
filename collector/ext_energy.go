@@ -1,6 +1,16 @@
 package main
 
-import "time"
+import (
+	"log/slog"
+	"time"
+)
+
+// maxEnergyGap is the longest gap between received readings that one energy
+// row may bridge. Missed polls on weak Wi-Fi are normal and a catch-up row
+// over a few minutes keeps every Wh with the right average power; a longer
+// outage would pile its energy into one moment, so it is not bridged and is
+// left to a backfill from the lifetime counter (wall_connector_stats).
+const maxEnergyGap = 5 * time.Minute
 
 // extEnergyDelta is energy delivered over one period, ready for ext_power_usage.
 type extEnergyDelta struct {
@@ -16,19 +26,23 @@ type extEnergyDelta struct {
 // row, and a delta implying more power than the breaker can carry is dropped.
 type sessionEnergyCounter struct {
 	ceilingW float64
+	logger   *slog.Logger
 	last     float64
 	lastTS   time.Time
 	primed   bool
 }
 
 // newSessionEnergyCounter sizes the sanity ceiling from the breaker rating in
-// amps (0 = unknown, use the whole-panel fallback).
-func newSessionEnergyCounter(breakerRating int) *sessionEnergyCounter {
+// amps (0 = unknown, use the whole-panel fallback). A nil logger uses the default.
+func newSessionEnergyCounter(breakerRating int, logger *slog.Logger) *sessionEnergyCounter {
 	ceiling := float64(globalCeilingWatts)
 	if breakerRating > 0 {
 		ceiling = float64(breakerRating) * mainsVoltage * ceilingSafetyFactor
 	}
-	return &sessionEnergyCounter{ceilingW: ceiling}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &sessionEnergyCounter{ceilingW: ceiling, logger: logger}
 }
 
 // observe records a counter reading and returns the delta since the previous
@@ -44,6 +58,12 @@ func (c *sessionEnergyCounter) observe(wh float64, ts time.Time) (extEnergyDelta
 		return extEnergyDelta{}, false
 	}
 
+	if gap := ts.Sub(prevTS); gap > maxEnergyGap {
+		c.logger.Warn("energy gap too long to bridge; baseline restarted (backfill from the lifetime counter)",
+			"gap", gap.Round(time.Second), "from", prevTS, "to", ts, "max", maxEnergyGap)
+		return extEnergyDelta{}, false
+	}
+
 	delta := wh - prev
 	if delta < 0 {
 		// A new session restarted the counter: everything it now shows was
@@ -55,6 +75,8 @@ func (c *sessionEnergyCounter) observe(wh float64, ts time.Time) (extEnergyDelta
 	}
 	avgW := delta * msPerHour / periodMs
 	if avgW > c.ceilingW {
+		c.logger.Warn("energy delta exceeds power ceiling; skipping and rebasing",
+			"delta_wh", delta, "avg_w", avgW, "ceiling_w", c.ceilingW)
 		return extEnergyDelta{}, false
 	}
 	return extEnergyDelta{wh: delta, periodMs: periodMs, avgW: avgW}, true

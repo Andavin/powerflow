@@ -9,14 +9,14 @@ import (
 var t0 = time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
 
 func TestSessionEnergyCounter_FirstReadingOnlySetsBaseline(t *testing.T) {
-	c := newSessionEnergyCounter(60)
+	c := newSessionEnergyCounter(60, nil)
 	if _, ok := c.observe(5000, t0); ok {
 		t.Error("first reading produced a delta; it must only set the baseline")
 	}
 }
 
 func TestSessionEnergyCounter_EmitsIncreaseWithPeriodAndAveragePower(t *testing.T) {
-	c := newSessionEnergyCounter(60)
+	c := newSessionEnergyCounter(60, nil)
 	c.observe(5000, t0)
 	d, ok := c.observe(5016, t0.Add(5*time.Second))
 	if !ok {
@@ -31,7 +31,7 @@ func TestSessionEnergyCounter_EmitsIncreaseWithPeriodAndAveragePower(t *testing.
 }
 
 func TestSessionEnergyCounter_SkipsZeroDeltaButAdvancesBaseline(t *testing.T) {
-	c := newSessionEnergyCounter(60)
+	c := newSessionEnergyCounter(60, nil)
 	c.observe(5000, t0)
 	if _, ok := c.observe(5000, t0.Add(5*time.Second)); ok {
 		t.Error("an unchanged counter produced a row; idle periods must not fill the table")
@@ -46,7 +46,7 @@ func TestSessionEnergyCounter_SkipsZeroDeltaButAdvancesBaseline(t *testing.T) {
 // energy since that reset is the new reading itself; the old session's energy
 // up to the previous reading was already counted.
 func TestSessionEnergyCounter_NewSessionCountsEnergySinceReset(t *testing.T) {
-	c := newSessionEnergyCounter(60)
+	c := newSessionEnergyCounter(60, nil)
 	c.observe(4794.5, t0)
 	d, ok := c.observe(12.5, t0.Add(5*time.Second))
 	if !ok || d.wh != 12.5 {
@@ -60,7 +60,7 @@ func TestSessionEnergyCounter_NewSessionCountsEnergySinceReset(t *testing.T) {
 // A delta implying more power than the breaker can carry is a glitch (or a
 // counter jump after a long gap): drop it and rebase rather than write it.
 func TestSessionEnergyCounter_DropsDeltaAboveBreakerCeiling(t *testing.T) {
-	c := newSessionEnergyCounter(60) // 60 A × 240 V × 1.5 = 21.6 kW
+	c := newSessionEnergyCounter(60, nil) // 60 A × 240 V × 1.5 = 21.6 kW
 	c.observe(1000, t0)
 	if d, ok := c.observe(1100, t0.Add(5*time.Second)); ok { // 72 kW
 		t.Errorf("implausible delta emitted: %+v", d)
@@ -72,9 +72,35 @@ func TestSessionEnergyCounter_DropsDeltaAboveBreakerCeiling(t *testing.T) {
 }
 
 func TestSessionEnergyCounter_UnknownBreakerUsesWholePanelCeiling(t *testing.T) {
-	c := newSessionEnergyCounter(0)
+	c := newSessionEnergyCounter(0, nil)
 	c.observe(1000, t0)
 	if _, ok := c.observe(1100, t0.Add(5*time.Second)); !ok { // 72 kW < 100 kW
 		t.Error("72 kW delta dropped with no breaker rating; the fallback ceiling is 100 kW")
+	}
+}
+
+// Missed polls (weak Wi-Fi) must not lose energy: the next reading's delta
+// covers the whole gap, with the period measured between received readings.
+func TestSessionEnergyCounter_ShortGapBecomesOneCatchUpRow(t *testing.T) {
+	c := newSessionEnergyCounter(60, nil)
+	c.observe(1000, t0)
+	d, ok := c.observe(1384, t0.Add(2*time.Minute)) // 384 Wh in 2 min = 11.52 kW
+	if !ok || d.wh != 384 || d.periodMs != 120000 || math.Abs(d.avgW-11520) > 1e-9 {
+		t.Errorf("delta after a 2-minute gap = %+v (ok=%v), want 384 Wh over 120000 ms at 11520 W", d, ok)
+	}
+}
+
+// After a long outage one row would pile hours of energy into a single
+// moment, so the gap is not bridged: the baseline restarts and the energy is
+// left to a backfill from the lifetime counter.
+func TestSessionEnergyCounter_GapLongerThanMaxIsNotBridged(t *testing.T) {
+	c := newSessionEnergyCounter(60, nil)
+	c.observe(1000, t0)
+	if d, ok := c.observe(1500, t0.Add(maxEnergyGap+time.Second)); ok {
+		t.Errorf("delta across a gap longer than %s was emitted: %+v", maxEnergyGap, d)
+	}
+	d, ok := c.observe(1516, t0.Add(maxEnergyGap+6*time.Second))
+	if !ok || d.wh != 16 || d.periodMs != 5000 {
+		t.Errorf("delta after the outage = %+v (ok=%v), want 16 Wh over 5000 ms from the new baseline", d, ok)
 	}
 }
